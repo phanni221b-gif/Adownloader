@@ -39,7 +39,8 @@
  });
  async function poll(){
   const batch={kind:'diag-poll',session,net,media,dropped};net=[];media=[];dropped=0;
-  try{apply(await browser.runtime.sendNativeMessage(NATIVE,batch));}catch(e){if(!pollFailed){pollFailed=true;console.warn('playback-diag poll failed: '+String(e&&e.message||e).slice(0,120));}}
+  // A reply that never settles must not stop the loop.
+  try{apply(await Promise.race([browser.runtime.sendNativeMessage(NATIVE,batch),new Promise((_,no)=>setTimeout(()=>no(Error('timeout')),5000))]));}catch(e){if(!pollFailed){pollFailed=true;console.warn('playback-diag poll failed: '+String(e&&e.message||e).slice(0,120));}}
   setTimeout(poll,active?1000:3000);
  }
  poll();

@@ -12,7 +12,7 @@ const flush=()=>new Promise(r=>setImmediate(r));
  const bg={runtime:{sendNativeMessage(app,m){assert.equal(app,'adownloader');sentNative.push(JSON.parse(JSON.stringify(m)));return Promise.resolve(nativeState);},onMessage:ev('message')},
   tabs:{sendMessage(){return Promise.resolve();}},
   webRequest:{onBeforeRequest:ev('before'),onSendHeaders:ev('send'),onCompleted:ev('completed'),onErrorOccurred:ev('error')}};
- vm.runInContext(fs.readFileSync('app/src/main/assets/media_sniffer/playback_diag_bg.js','utf8'),vm.createContext({browser:bg,URL,setTimeout:(fn)=>timers.push(fn),Map,Set,Math,Number,String,Promise,Array}));
+ vm.runInContext(fs.readFileSync('app/src/main/assets/media_sniffer/playback_diag_bg.js','utf8'),vm.createContext({browser:bg,URL,setTimeout:(fn,ms)=>{if(ms!==5000)timers.push(fn);},Map,Set,Math,Number,String,Promise,Array}));
  const req=(id,url,extra={})=>{const d={requestId:id,url,type:'media',tabId:7,frameId:0,timeStamp:1000,statusCode:200,fromCache:false,requestHeaders:[{name:'Cookie',value:'sid=SECRET'},{name:'Referer',value:'https://page.test/watch?id=SECRET'}],responseHeaders:[{name:'Content-Type',value:'video/mp2t'}],...extra};listeners.before(d);listeners.send(d);listeners.completed({...d,timeStamp:1250});};
  await flush();
  req('0',URL1);
