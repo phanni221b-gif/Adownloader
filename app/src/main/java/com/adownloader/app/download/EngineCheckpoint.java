@@ -11,6 +11,11 @@ public interface EngineCheckpoint {
     return null;
   }
 
+  /** NATIVE_HLS when the page played the stream with GeckoView's built-in HLS player. */
+  default String playerPath() throws Exception {
+    return "";
+  }
+
   default int browserTabId() throws Exception {
     return -1;
   }

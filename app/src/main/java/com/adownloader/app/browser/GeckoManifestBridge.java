@@ -239,6 +239,7 @@ public final class GeckoManifestBridge implements MediaNetworkSession.Provider, 
     if (closed) return;
     String kind = j.optString("kind");
     if (kind.equals("frame-bind")) {
+      ObservationHealth.count("frameBindings");
       int tab = j.optInt("tabId", -1);
       long frame = j.optLong("frameId", -1);
       if (tab >= 0 && frame >= 0 && browser.detectorFor(session) != null) {

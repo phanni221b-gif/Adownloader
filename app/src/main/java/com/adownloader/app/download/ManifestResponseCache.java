@@ -45,6 +45,13 @@ public final class ManifestResponseCache implements AutoCloseable {
   private String lastReject = "NONE";
 
   public synchronized Map<String, Object> metrics() {
+    Map<String, Object> m = new LinkedHashMap<>(counters());
+    m.put("lastMiss", lastMiss);
+    m.put("expired", expired);
+    return m;
+  }
+
+  private Map<String, Object> counters() {
     return Map.of(
         "starts",
         starts,
@@ -153,7 +160,9 @@ public final class ManifestResponseCache implements AutoCloseable {
 
   private void expire() {
     long now = clock.getAsLong();
+    int before = ready.size();
     ready.values().removeIf(e -> now - e.at < 0 || now - e.at > TTL);
+    expired += before - ready.size();
     pending
         .values()
         .removeIf(p -> now - p.observation.at() < 0 || now - p.observation.at() > 10000);
@@ -294,7 +303,39 @@ public final class ManifestResponseCache implements AutoCloseable {
     }
   }
 
+  /**
+   * Why the most recent lookup found nothing, from the evidence the cache holds: the page was never
+   * bound for that tab, no player response was ever captured, captures exist only for other pages,
+   * frames or addresses, or a capture expired or never finished.
+   */
+  private String missReason(String url, String page, int tab, long frame) {
+    if (tab < 0 || frame < 0) return "NO_TAB_CONTEXT";
+    if (!pages.containsKey(tab)) return "PAGE_NOT_BOUND";
+    if (!Objects.equals(pages.get(tab), page)) return "PAGE_CHANGED";
+    if (starts == 0) return "NO_CAPTURE_STARTED";
+    boolean tabEntries = false, frameEntries = false;
+    for (var e : ready.entrySet())
+      if (e.getKey().tab == tab && e.getKey().page.equals(page)) {
+        tabEntries = true;
+        if (e.getKey().frame == frame) frameEntries = true;
+      }
+    if (frameEntries) return "DIFFERENT_URL";
+    if (tabEntries) return "DIFFERENT_FRAME";
+    if (expired > 0) return "EXPIRED";
+    return ends == 0 ? "CAPTURE_NOT_FINISHED" : "CAPTURE_REJECTED";
+  }
+
+  private String lastMiss = "NONE";
+  private long expired;
+
   public synchronized MediaNetworkSession.Bootstrap get(
+      String url, String page, int tab, long frame, TransferControl control) throws Exception {
+    var found = lookup(url, page, tab, frame, control);
+    if (found == null) lastMiss = missReason(url, page, tab, frame);
+    return found;
+  }
+
+  private MediaNetworkSession.Bootstrap lookup(
       String url, String page, int tab, long frame, TransferControl control) throws Exception {
     if (tab < 0 || frame < 0 || !Objects.equals(pages.get(tab), page)) return null;
     Key key = new Key(tab, frame, page, url);

@@ -244,7 +244,10 @@ public final class FailureDiagnostics {
           "manifest",
           "aggregate",
           "detection",
-          "manifestEvidence");
+          "manifestEvidence",
+          "observation",
+          "analysis",
+          "stageTimings");
   private static final Set<String> BOOLS =
       Set.of(
           "filterSupported",
@@ -276,7 +279,10 @@ public final class FailureDiagnostics {
           "containsRawCookies",
           "containsAuthorizationValues",
           "containsUrlQuery",
-          "safeForDiagnosticSharing");
+          "safeForDiagnosticSharing",
+          "messageDelegateRegistered",
+          "redirectedToOtherHost",
+          "cookieSentToFailedHost");
   private static final Set<String> NUMBERS =
       Set.of(
           "videoElements",
@@ -318,7 +324,34 @@ public final class FailureDiagnostics {
           "occurrenceCount",
           "eventCount",
           "observedPlayerMediaRequestCount",
-          "delayMs");
+          "delayMs",
+          "expired",
+          "extensionAgeMs",
+          "lastBackgroundMessageAgoMs",
+          "lastContentMessageAgoMs",
+          "backgroundMessages",
+          "contentMessages",
+          "pageBindings",
+          "frameBindings",
+          "candidateMessages",
+          "playerMediaSuccess",
+          "playerMediaFailure",
+          "captureStartMessages",
+          "captureEndMessages",
+          "sessionPortsBound",
+          "unattributedMessages",
+          "ROOT_MANIFEST",
+          "MASTER_MANIFEST",
+          "VARIANT_PLAYLIST",
+          "AUDIO_PLAYLIST",
+          "AES_KEY",
+          "INIT_SEGMENT",
+          "VIDEO_SEGMENT",
+          "AUDIO_SEGMENT",
+          "DIRECT_MEDIA",
+          "DASH_MPD",
+          "STORAGE",
+          "MEDIASTORE");
   private static final Set<String> FILES =
       Set.of(
           "HttpSource.java",
@@ -361,6 +394,8 @@ public final class FailureDiagnostics {
       case "type" -> TYPES.contains(v) ? v : "UNKNOWN";
       case "detectionSource" -> SOURCES.contains(v) ? v : "UNKNOWN";
       case "netError" -> NetworkFailure.KINDS.contains(v) ? v : "other";
+      case "extensionState", "lastReject", "lastMiss", "drmStatus", "serverRefusal", "protection", "domOrigin", "candidateKind", "playerOnFailedHost", "playerPath" ->
+          v.matches("[A-Z][A-Z0-9_]{0,47}") ? v : "UNKNOWN";
       case "observedPlayerMediaRequestScope" ->
           v.equals("recognized-media-only") ? v : null;
       case "candidateMediaProof" ->
@@ -545,6 +580,14 @@ public final class FailureDiagnostics {
       m.put("mediaHost", host(url));
       m.put("playerHost", metadata.getOrDefault("frameHost", ""));
       m.put("detectionSource", metadata.getOrDefault("detectionSource", "UNKNOWN"));
+      // Where a DOM-found address came from: the media element's own src (or a <source>) is what
+      // the browser plays itself (an HLS src uses GeckoView's built-in player); a data attribute
+      // is only a hint for the page's script player.
+      if ("dom-media".equals(metadata.get("detectionSource")))
+        m.put("domOrigin", metadata.getOrDefault("domOrigin", "UNKNOWN"));
+      // NATIVE_HLS: the page played it with GeckoView's built-in HLS player (requests invisible to
+      // the extension); MSE: a script player fed by observable requests; UNKNOWN: not seen.
+      m.put("playerPath", metadata.getOrDefault("playerPath", "").isEmpty() ? "UNKNOWN" : metadata.get("playerPath"));
       m.put("identityHash", hash(UUID.randomUUID() + "|" + url));
       m.put("candidateCreated", !url.isEmpty());
       m.put("titlePresent", !metadata.getOrDefault("title", "").isBlank());
@@ -735,7 +778,59 @@ public final class FailureDiagnostics {
         }
         if (!tokens.isEmpty()) report.put("observedPlayerMediaHosts", tokens);
       }
+      report.put("analysis", analysis(failure, playerMedia));
+      report.put("stageTimings", stageTimings());
       return sanitize(report);
+    }
+
+    /**
+     * Facts derived from the recorded evidence, each stated only when the evidence supports it:
+     * DRM/encryption is UNKNOWN unless a playlist was actually read (a 403 says nothing about DRM);
+     * the server refusal is named from the status and body the request received.
+     */
+    private Map<String, Object> analysis(Map<String, Object> failure, Map<String, Integer> playerMedia) {
+      Map<String, Object> a = new LinkedHashMap<>();
+      Object protection = manifest == null ? null : manifest.get("protection");
+      a.put("drmStatus", protection instanceof String p && !p.isEmpty() ? p : "UNKNOWN");
+      String failedHost = String.valueOf(failure.getOrDefault("host", ""));
+      int status = failure.get("httpStatus") instanceof Number n ? n.intValue() : 0;
+      boolean challenge = false, cookie = false;
+      for (var e : events)
+        if (failedHost.equals(e.get("host"))) {
+          if ("HTML_CHALLENGE".equals(e.get("body"))) challenge = true;
+          if (Boolean.TRUE.equals(e.get("cookiePresent"))) cookie = true;
+        }
+      a.put(
+          "serverRefusal",
+          challenge
+              ? "HTML_CHALLENGE"
+              : Set.of(401, 403, 407, 429, 451).contains(status) ? "HTTP_" + status : "NONE");
+      a.put(
+          "redirectedToOtherHost",
+          failure.get("redirects") instanceof Number r
+              && r.intValue() > 0
+              && !failedHost.isEmpty()
+              && !failedHost.equals(media.get("mediaHost")));
+      a.put("cookieSentToFailedHost", cookie);
+      Integer player = null;
+      for (var e : playerMedia.entrySet()) if (safeHost(e.getKey()).equals(failedHost)) player = e.getValue();
+      a.put(
+          "playerOnFailedHost",
+          player == null ? "NOT_OBSERVED" : player >= 200 && player < 300 ? "OK" : "ERROR");
+      return a;
+    }
+
+    /** Milliseconds from the first to the last event of each stage, in the order stages ran. */
+    private Map<String, Object> stageTimings() {
+      Map<String, long[]> spans = new LinkedHashMap<>();
+      for (var e : events)
+        if (e.get("stage") instanceof String s && !s.equals("UNKNOWN") && e.get("elapsedMs") instanceof Number t) {
+          long[] span = spans.computeIfAbsent(s, k -> new long[] {t.longValue(), t.longValue()});
+          span[1] = Math.max(span[1], t.longValue());
+        }
+      Map<String, Object> out = new LinkedHashMap<>();
+      spans.forEach((stage, span) -> out.put(stage, span[1] - span[0]));
+      return out;
     }
 
     public String fail(Throwable error, DownloadError.Category category, String reason) {

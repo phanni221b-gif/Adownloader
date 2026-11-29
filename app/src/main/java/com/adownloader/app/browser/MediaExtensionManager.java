@@ -57,6 +57,7 @@ public final class MediaExtensionManager implements AutoCloseable {
   }
 
   public void install() {
+    com.adownloader.app.download.ObservationHealth.install(com.adownloader.app.download.ObservationHealth.Install.INSTALLING);
     runtime
         .getWebExtensionController()
         .ensureBuiltIn(EXTENSION_URI, EXTENSION_ID)
@@ -64,6 +65,7 @@ public final class MediaExtensionManager implements AutoCloseable {
             extension -> {
               if (closed || ticket != generation.get()) return;
               installed = extension;
+              com.adownloader.app.download.ObservationHealth.install(com.adownloader.app.download.ObservationHealth.Install.INSTALLED);
               extension.setMessageDelegate(
                   new WebExtension.MessageDelegate() {
                     @Override
@@ -83,6 +85,11 @@ public final class MediaExtensionManager implements AutoCloseable {
                           || !NATIVE_APP.equals(nativeApp)
                           || !(message instanceof JSONObject)) return null;
                       JSONObject json = (JSONObject) message;
+                      com.adownloader.app.download.ObservationHealth.count("backgroundMessages");
+                      if ("manifest-capture-start".equals(json.optString("kind")))
+                        com.adownloader.app.download.ObservationHealth.count("captureStartMessages");
+                      if ("manifest-capture-end".equals(json.optString("kind")))
+                        com.adownloader.app.download.ObservationHealth.count("captureEndMessages");
                       if (json.optString("kind").startsWith("manifest-capture-"))
                         return GeckoResult.fromValue(bridge.capture(json));
                       // The live playback diagnostic's poll from playback_diag_bg.js: ingest
@@ -107,11 +114,13 @@ public final class MediaExtensionManager implements AutoCloseable {
                     }
                   },
                   NATIVE_APP);
+              com.adownloader.app.download.ObservationHealth.delegateRegistered(true);
               browser.setSessionObserver(this::sessionChanged);
               if (statusListener != null) statusListener.onExtensionReady();
             },
             error -> {
               if (closed) return;
+              com.adownloader.app.download.ObservationHealth.install(com.adownloader.app.download.ObservationHealth.Install.FAILED);
               var diagnostic =
                   new com.adownloader.app.download.FailureDiagnostics.Session(
                       0, "UNKNOWN", "", "", Map.of());
@@ -162,11 +171,13 @@ public final class MediaExtensionManager implements AutoCloseable {
                     || sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT
                     || !(message instanceof JSONObject)) return null;
                 JSONObject binding = (JSONObject) message;
+                com.adownloader.app.download.ObservationHealth.count("contentMessages");
                 int id = binding.optInt("tabId", -1);
                 if (!"bind".equals(binding.optString("kind"))
                     || id < 0
                     || browser.detectorFor(session) == null) return null;
                 tabSessions.put(id, session);
+                com.adownloader.app.download.ObservationHealth.count("sessionPortsBound");
                 java.util.List<JSONObject> queued = pending.remove(id);
                 if (queued != null)
                   for (JSONObject item : queued) handleMessage(item, browser.detectorFor(session));
@@ -178,7 +189,12 @@ public final class MediaExtensionManager implements AutoCloseable {
 
   private void route(JSONObject json) {
     int id = json.optInt("tabId", -1);
-    if (id < 0) return;
+    if (id < 0) {
+      // A background message with no tab (a request webRequest could not attribute to a tab)
+      // cannot reach a page's detector; it is counted so a report shows it was seen.
+      com.adownloader.app.download.ObservationHealth.count("unattributedMessages");
+      return;
+    }
     MediaDetector detector = browser.detectorFor(tabSessions.get(id));
     if (detector == null) {
       // A direct media document can respond before its isolated content script binds the tab.
@@ -195,6 +211,13 @@ public final class MediaExtensionManager implements AutoCloseable {
 
   private void handleMessage(JSONObject json, MediaDetector detector) {
     bridge.observe(json);
+    switch (json.optString("kind")) {
+      case "page-meta" -> com.adownloader.app.download.ObservationHealth.count("pageBindings");
+      case "media-observed" -> com.adownloader.app.download.ObservationHealth.count("playerMediaFailure");
+      case "candidate" -> com.adownloader.app.download.ObservationHealth.count("candidateMessages");
+      default -> {}
+    }
+    if (json.optBoolean("mediaSuccess")) com.adownloader.app.download.ObservationHealth.count("playerMediaSuccess");
     int diagnosticTab = json.optInt("tabId", -1);
     if ("page-meta".equals(json.optString("kind")))
       detectionWatchdog.page(diagnosticTab, json.optString("pageUrl"));
@@ -261,7 +284,9 @@ public final class MediaExtensionManager implements AutoCloseable {
               "frameScore",
               "frameHost",
               "transportProtection",
-              "frameId")) {
+              "frameId",
+              "domOrigin",
+              "playerPath")) {
         String value = meta.optString(key);
         if (!value.isBlank() && value.length() <= 4096) metadata.put(key, value);
       }

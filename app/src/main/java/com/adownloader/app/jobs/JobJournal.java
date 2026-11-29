@@ -23,6 +23,12 @@ public final class JobJournal implements EngineCheckpoint {
   }
 
   @Override
+  public String playerPath() throws Exception {
+    var m = store.request(id).optJSONObject("metadata");
+    return m == null ? "" : m.optString("playerPath", "");
+  }
+
+  @Override
   public int browserTabId() throws Exception {
     var m = store.request(id).optJSONObject("metadata");
     return m == null ? -1 : m.optInt("browserTabId", -1);

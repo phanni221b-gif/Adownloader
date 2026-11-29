@@ -22,34 +22,39 @@ public final class FailureJournalUi {
     return intent;
   }
 
-  public static void share(Activity activity, long job) {
+  /**
+   * Saves the failure report (the job's, or the latest with job 0) straight into
+   * Download/ADownloader/Diagnostics/ and shows its name and folder with an open action.
+   */
+  public static void download(Activity activity, long job) {
     var journal = FailureJournal.get(activity);
     journal.execute(
         () -> {
+          java.io.File file;
           try {
-            var file = journal.export(job);
-            Intent shareIntent = file == null ? null : intent(activity, file);
-            activity.runOnUiThread(
-                () -> {
-                  if (activity.isFinishing() || activity.isDestroyed()) return;
-                  if (file == null) {
-                    Toast.makeText(
-                            activity, "저장된 실패 보고서가 없습니다. 새 실패부터 자동 기록됩니다.", Toast.LENGTH_LONG)
-                        .show();
-                    return;
-                  }
-                  try {
-                    activity.startActivity(Intent.createChooser(shareIntent, "실패 진단 보고서 공유"));
-                  } catch (Exception unavailable) {
-                    Toast.makeText(activity, "보고서를 공유할 앱을 찾지 못했습니다.", Toast.LENGTH_LONG).show();
-                  }
-                });
+            file = journal.export(job);
           } catch (Exception failed) {
             activity.runOnUiThread(
                 () ->
                     Toast.makeText(
-                            activity, "진단 보고서를 준비하지 못했습니다. 저장 공간을 확인해 주세요.", Toast.LENGTH_LONG)
+                            activity, "진단 보고서를 만들지 못했습니다. 앱 저장 공간을 확인해 주세요.", Toast.LENGTH_LONG)
                         .show());
+            return;
+          }
+          if (file == null) {
+            activity.runOnUiThread(
+                () -> {
+                  if (activity.isFinishing() || activity.isDestroyed()) return;
+                  Toast.makeText(activity, "저장된 실패 보고서가 없습니다. 새 실패부터 자동 기록됩니다.", Toast.LENGTH_LONG)
+                      .show();
+                });
+            return;
+          }
+          try {
+            var saved = DiagnosticDownloads.save(activity, file);
+            activity.runOnUiThread(() -> DiagnosticDownloads.showSaved(activity, saved));
+          } catch (Exception failed) {
+            activity.runOnUiThread(() -> DiagnosticDownloads.showFailed(activity, failed));
           }
         });
   }

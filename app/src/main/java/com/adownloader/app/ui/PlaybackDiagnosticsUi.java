@@ -1,6 +1,5 @@
 package com.adownloader.app.ui;
 
-import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.*;
 import android.view.*;
@@ -22,7 +21,7 @@ import java.util.concurrent.*;
 
 /**
  * Start and stop a live playback diagnostic on the phone itself (no PC or adb), then show each
- * stage's result and export the privacy-reduced JSON report through the share sheet.
+ * stage's result and save the privacy-reduced JSON report into Download/ADownloader/Diagnostics.
  */
 public final class PlaybackDiagnosticsUi implements AutoCloseable {
   private static final ExecutorService worker =
@@ -179,7 +178,7 @@ public final class PlaybackDiagnosticsUi implements AutoCloseable {
     MaterialButton close = new MaterialButton(activity);
     close.setText("닫기");
     MaterialButton export = new MaterialButton(activity);
-    export.setText("JSON 내보내기");
+    export.setText("진단 파일 다운로드");
     actions.addView(close);
     actions.addView(export);
     content.addView(actions);
@@ -229,19 +228,13 @@ public final class PlaybackDiagnosticsUi implements AutoCloseable {
             if (!session.id.matches("P-[a-f0-9]{8}")) throw new java.io.IOException("DIAGNOSTIC_EXPORT_INVALID");
             File file = new File(dir, "Adownloader-Playback-" + session.id + ".json");
             java.nio.file.Files.write(file.toPath(), Json.write(report).getBytes(StandardCharsets.UTF_8));
-            Intent share = FailureJournalUi.intent(activity, file);
+            var saved = DiagnosticDownloads.save(activity, file);
             handler.post(
                 () -> {
-                  if (closed || activity.isDestroyed()) return;
-                  try {
-                    activity.startActivity(Intent.createChooser(share, "재생 진단 보고서 내보내기"));
-                  } catch (Exception unavailable) {
-                    Toast.makeText(activity, "보고서를 공유할 앱을 찾지 못했습니다.", Toast.LENGTH_LONG).show();
-                  }
+                  if (!closed) DiagnosticDownloads.showSaved(activity, saved);
                 });
           } catch (Exception failed) {
-            handler.post(
-                () -> Toast.makeText(activity, "진단 보고서를 저장하지 못했습니다. 저장 공간을 확인해 주세요.", Toast.LENGTH_LONG).show());
+            handler.post(() -> DiagnosticDownloads.showFailed(activity, failed));
           }
         });
   }

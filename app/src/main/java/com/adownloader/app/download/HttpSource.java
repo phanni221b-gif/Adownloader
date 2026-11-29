@@ -39,6 +39,23 @@ public final class HttpSource implements AutoCloseable {
     return this;
   }
 
+  // GeckoView's built-in HLS player (an http(s) playlist set directly as the video source) fetches
+  // the playlist and every segment itself, with Accept */* and the browser's cookies but no
+  // Referer (measured on real GeckoView: NativeHlsObservationTest). Those are the requests the
+  // server accepted when the video played, so this transfer sends no Referer either, instead of
+  // the page address the downloader would otherwise supply. None of its requests are visible to
+  // the extension, so there is no observed request context to follow.
+  private boolean nativeHlsPlayer;
+
+  public HttpSource playerPath(String path) {
+    nativeHlsPlayer = "NATIVE_HLS".equals(path);
+    return this;
+  }
+
+  public boolean nativeHlsPlayer() {
+    return nativeHlsPlayer;
+  }
+
   public String pageScopeKey() {
     return topPage == null ? "" : topPage;
   }
@@ -621,6 +638,7 @@ public final class HttpSource implements AutoCloseable {
               ? ""
               : cookies.header(URI.create(current), observedCookie, liveCookies(current));
       if (!cookie.isEmpty()) headers.put("Cookie", cookie);
+      if (nativeHlsPlayer) headers.keySet().removeIf(k -> k.equalsIgnoreCase("referer"));
       lastRequestUrl.set(current);
       HttpURLConnection connection = HttpConnections.open(current, viaBrowser);
       control.attach(connection);
@@ -635,7 +653,8 @@ public final class HttpSource implements AutoCloseable {
       // and no User-Agent and a hotlink/anti-bot origin answers 403. Supply the page as Referer and
       // the engine's own User-Agent — what the in-page player sends — only when they are absent, so
       // a captured value is never overridden.
-      boolean hasReferer = headers.keySet().stream().anyMatch(k -> k.equalsIgnoreCase("referer"));
+      boolean hasReferer =
+          nativeHlsPlayer || headers.keySet().stream().anyMatch(k -> k.equalsIgnoreCase("referer"));
       boolean hasUserAgent =
           headers.keySet().stream().anyMatch(k -> k.equalsIgnoreCase("user-agent"));
       if (!hasReferer) {

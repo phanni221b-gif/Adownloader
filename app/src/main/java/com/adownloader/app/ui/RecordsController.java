@@ -66,11 +66,11 @@ public final class RecordsController {
                   new androidx.appcompat.widget.PopupMenu(activity, view);
               menu.getMenu().add(0, 1, 0, "완료 기록 지우기");
               menu.getMenu().add(0, 2, 1, "실패·취소 기록 정리");
-              menu.getMenu().add(0, 3, 2, "최근 실패 보고서 공유");
+              menu.getMenu().add(0, 3, 2, "최근 실패 보고서 다운로드");
               menu.setOnMenuItemClickListener(
                   item -> {
                     if (item.getItemId() == 3) {
-                      FailureJournalUi.share(activity, 0);
+                      FailureJournalUi.download(activity, 0);
                       return true;
                     }
                     boolean failures = item.getItemId() != 1;
@@ -484,7 +484,7 @@ public final class RecordsController {
     String state = row.optString("jobState"), action = null, label = null;
     holder.diagnostic.setVisibility(
         state.equals("FAILED") || state.equals("NEEDS_REFRESH") ? View.VISIBLE : View.GONE);
-    holder.diagnostic.setOnClickListener(v -> FailureJournalUi.share(activity, row.optLong("job")));
+    holder.diagnostic.setOnClickListener(v -> FailureJournalUi.download(activity, row.optLong("job")));
     long id = row.optLong("job");
     switch (state) {
       case "QUEUED":

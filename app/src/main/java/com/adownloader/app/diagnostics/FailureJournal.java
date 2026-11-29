@@ -129,6 +129,7 @@ public final class FailureJournal {
     if (!report.containsKey("network")) report.put("network", route(context));
     var provider = MediaNetworkSession.provider();
     if (provider != null) report.put("manifestEvidence", provider.captureDiagnostics());
+    report.put("observation", com.adownloader.app.download.ObservationHealth.snapshot());
     report.put(
         "privacy",
         Map.of(

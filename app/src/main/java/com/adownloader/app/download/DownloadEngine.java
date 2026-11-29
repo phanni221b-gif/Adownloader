@@ -251,6 +251,7 @@ public final class DownloadEngine {
         source.onCookies(checkpoint::cookieState);
         source.onContext(checkpoint::requestContext);
         source.browserScope(checkpoint.browserTabId(), checkpoint.browserFrameId());
+        source.playerPath(checkpoint.playerPath());
       }
       source.relay(type == MediaCandidate.MediaType.RELAY_HLS);
       if (type == MediaCandidate.MediaType.HLS

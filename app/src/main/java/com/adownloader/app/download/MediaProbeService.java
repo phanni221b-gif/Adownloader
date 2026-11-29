@@ -46,7 +46,7 @@ public final class MediaProbeService implements AutoCloseable {
   public MediaProbeResult preview(
       String url, MediaCandidate.MediaType type, Map<String, String> headers) throws Exception {
     return get(
-        url, type, headers, new TransferControl(), true, null, Collections.emptyMap(), -1, -1, "");
+        url, type, headers, new TransferControl(), true, null, Collections.emptyMap(), -1, -1, "", "");
   }
 
   public MediaProbeResult probe(
@@ -55,7 +55,7 @@ public final class MediaProbeService implements AutoCloseable {
       Map<String, String> headers,
       TransferControl control)
       throws Exception {
-    return get(url, type, headers, control, false, null, Collections.emptyMap(), -1, -1, "");
+    return get(url, type, headers, control, false, null, Collections.emptyMap(), -1, -1, "", "");
   }
 
   public MediaProbeResult preview(MediaCandidate item) throws Exception {
@@ -88,7 +88,8 @@ public final class MediaProbeService implements AutoCloseable {
             contexts(item),
             scope(item, "browserTabId"),
             frameScope(item),
-            item.getMetadata().getOrDefault("mediaObservedAt", ""));
+            item.getMetadata().getOrDefault("mediaObservedAt", ""),
+            item.getMetadata().getOrDefault("playerPath", ""));
       } catch (Exception failure) {
         if (local != null && !(failure instanceof TransferControl.Stopped))
           local.fail(failure, FailureDiagnostics.category(failure), "PROBE_FAILURE");
@@ -127,6 +128,7 @@ public final class MediaProbeService implements AutoCloseable {
         new HttpSource(item.getUrl(), item.getHeaders(), control)
             .pageContext(item.getPageUrl())
             .browserScope(scope(item, "browserTabId"), frameScope(item))
+            .playerPath(item.getMetadata().getOrDefault("playerPath", ""))
             .resourceContexts(contexts)
             .capturedManifestsOnly()
             .onContext((url, headers) -> contexts.put(url, new LinkedHashMap<>(headers)))) {
@@ -228,7 +230,10 @@ public final class MediaProbeService implements AutoCloseable {
                       + source.pageScopeKey()
                       + "|"
                       + source.browserScopeKey()
-                      + "|"));
+                      + "|"
+                      // the same key get() builds: (no evidence) | playback path
+                      + "|"
+                      + (source.nativeHlsPlayer() ? "NATIVE_HLS" : "")));
     }
     if (found != null) {
       while (!found.future.isDone()) {
@@ -258,7 +263,8 @@ public final class MediaProbeService implements AutoCloseable {
       Map<String, Map<String, String>> contexts,
       int tab,
       long frame,
-      String evidence)
+      String evidence,
+      String playerPath)
       throws Exception {
     TreeMap<String, String> canonical = new TreeMap<>();
     headers.forEach((k, v) -> canonical.put(k.toLowerCase(Locale.ROOT), v));
@@ -276,7 +282,9 @@ public final class MediaProbeService implements AutoCloseable {
                 + ":"
                 + frame
                 + "|"
-                + evidence);
+                + evidence
+                + "|"
+                + playerPath);
     Entry entry;
     boolean created = false;
     MediaProbeResult previous = null;
@@ -326,7 +334,8 @@ public final class MediaProbeService implements AutoCloseable {
                       page,
                       contexts,
                       tab,
-                      frame);
+                      frame,
+                      playerPath);
               if (result.weight() > 16L * 1024 * 1024)
                 throw new DownloadError(DownloadError.Category.MANIFEST_INVALID);
               owner.result = result;
@@ -379,13 +388,15 @@ public final class MediaProbeService implements AutoCloseable {
       String page,
       Map<String, Map<String, String>> contexts,
       int tab,
-      long frame)
+      long frame,
+      String playerPath)
       throws Exception {
     try (HttpSource source =
         new HttpSource(url, headers, control)
             .pageContext(page)
             .resourceContexts(contexts)
             .browserScope(tab, frame)
+            .playerPath(playerPath)
             .relay(type == MediaCandidate.MediaType.RELAY_HLS)) {
       return fetchWithSource(
           source, url, type, previous != null && previous.requiresCookieSession ? null : previous);
@@ -471,6 +482,9 @@ public final class MediaProbeService implements AutoCloseable {
         "selectedWidth",
         tracks.stream().filter(t -> !t.audio).mapToInt(t -> t.width).max().orElse(0));
     manifestInfo.put("variantCount", variantCount(root.text));
+    // Read from the playlists actually received (EXT-X-KEY / EXT-X-SESSION-KEY, DASH
+    // ContentProtection), never inferred from an HTTP status.
+    manifestInfo.put("protection", protection(type, root, documents));
     FailureDiagnostics.event(Map.of("action", "MANIFEST_PARSED", "manifest", manifestInfo));
     return new MediaProbeResult(
         root,
@@ -499,6 +513,24 @@ public final class MediaProbeService implements AutoCloseable {
     for (HttpSource.Document d : new HashSet<>(documents.values())) size += d.text.length() * 2L;
     if (size > 16L * 1024 * 1024) throw new DownloadError(DownloadError.Category.MANIFEST_INVALID);
     return result;
+  }
+
+  /** CLEAR, AES_128, SAMPLE_AES or DRM from the received playlists; UNKNOWN for anything else. */
+  static String protection(
+      MediaCandidate.MediaType type, HttpSource.Document root, Map<String, HttpSource.Document> documents) {
+    if (type == MediaCandidate.MediaType.DASH)
+      return root.text.contains("ContentProtection") ? "DRM" : "CLEAR";
+    if (type != MediaCandidate.MediaType.HLS) return "UNKNOWN";
+    var rank = java.util.List.of("CLEAR", "AES_128", "SAMPLE_AES", "DRM");
+    String strongest = "CLEAR";
+    Set<HttpSource.Document> all = new LinkedHashSet<>(documents.values());
+    all.add(root);
+    for (HttpSource.Document d : all) {
+      String p = com.adownloader.app.playback.HlsInspection.inspect(d.url, d.text).protection.name();
+      if (!rank.contains(p)) return "UNKNOWN";
+      if (rank.indexOf(p) > rank.indexOf(strongest)) strongest = p;
+    }
+    return strongest;
   }
 
   private static int variantCount(String text) {
