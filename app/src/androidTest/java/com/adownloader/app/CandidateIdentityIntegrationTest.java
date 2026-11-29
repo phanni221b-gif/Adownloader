@@ -50,6 +50,7 @@ public class CandidateIdentityIntegrationTest {
   private MainActivity activity;
   private int port;
   private final List<String> requests = Collections.synchronizedList(new ArrayList<>());
+  private final List<Long> created = Collections.synchronizedList(new ArrayList<>());
 
   @Before
   public void start() throws Exception {
@@ -140,6 +141,13 @@ public class CandidateIdentityIntegrationTest {
   @After
   public void stop() throws Exception {
     if (activity != null) app.runOnMainSync(() -> activity.finish());
+    // Leave no job behind (a NEEDS_REFRESH job would remain in later tests' download lists).
+    var store = com.adownloader.app.jobs.DownloadJobs.get(context).store;
+    for (long id : created) {
+      store.state(id, com.adownloader.app.jobs.DownloadJobStore.State.CANCELED, "");
+      store.cleanup(id);
+    }
+    store.clearTerminal(com.adownloader.app.jobs.DownloadJobStore.State.CANCELED);
     server.close();
     network.shutdownNow();
     CandidateAccess.clear();
@@ -171,6 +179,7 @@ public class CandidateIdentityIntegrationTest {
     CountDownLatch saved = new CountDownLatch(1);
     jobs.enqueue(c, v -> { id.set(v); saved.countDown(); });
     assertTrue(saved.await(15, TimeUnit.SECONDS));
+    created.add(id.get());
     long until = System.currentTimeMillis() + 60000;
     com.adownloader.app.jobs.DownloadJobStore.Job job = null;
     while (System.currentTimeMillis() < until) {
