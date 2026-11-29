@@ -52,7 +52,8 @@ public final class DiagnosticDownloads {
       try (InputStream in = new FileInputStream(source);
           OutputStream out = resolver.openOutputStream(uri, "w")) {
         if (out == null) throw new IOException("no output stream");
-        in.transferTo(out);
+        byte[] buffer = new byte[8192];
+        for (int n; (n = in.read(buffer)) != -1; ) out.write(buffer, 0, n);
       }
       ContentValues done = new ContentValues();
       done.put(MediaStore.MediaColumns.IS_PENDING, 0);
