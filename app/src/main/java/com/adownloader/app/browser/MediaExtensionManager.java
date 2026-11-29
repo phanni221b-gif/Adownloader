@@ -231,7 +231,15 @@ public final class MediaExtensionManager implements AutoCloseable {
       MediaNetworkSession.observePlayerRequest(json.optString("host"), json.optInt("status"));
       return;
     }
+    if ("element-playing".equals(json.optString("kind"))) {
+      com.adownloader.app.download.ObservationHealth.count("elementPlayingReports");
+      detector.markPlaying(json.optString("url", "").trim(), json.optString("pageUrl", null));
+      return;
+    }
     if ("detection".equals(json.optString("kind"))) {
+      JSONObject metrics = json.optJSONObject("metrics");
+      if (metrics != null && metrics.optInt("playbackObserved") > 0)
+        com.adownloader.app.download.ObservationHealth.count("playbackReports");
       detector.detectionDiagnostics = json.optJSONObject("metrics");
       detectionWatchdog.metrics(diagnosticTab, detector.detectionDiagnostics);
       return;

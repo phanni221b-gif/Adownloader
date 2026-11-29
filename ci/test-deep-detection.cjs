@@ -30,3 +30,12 @@ for(const d of r.sent.filter(x=>x.kind==='detection'))assert(Object.values(d.met
 console.log('Fragment rejection, failed responses, filter bounds/deadline, tab isolation and unsupported-API fallback: PASS');
 
 const spa=fixture(script),oldUrl='https://cdn.test/stale.mp4';spa.handlers.before({requestId:'stale',tabId:4,frameId:2,type:'media',url:oldUrl,requestHeaders:[]});spa.handlers.message({kind:'page-meta',pageUrl:'https://page.test/next',pageTitle:'Next post'},{frameId:0,tab:{id:4,url:'https://page.test/post'}});spa.handlers.response({requestId:'stale',tabId:4,frameId:2,type:'media',url:oldUrl,statusCode:200,responseHeaders:[{name:'Content-Type',value:'video/mp4'}]});assert(!spa.sent.some(x=>x.kind==='candidate'&&x.url===oldUrl),'Old-page responses must not populate the next page');const next={requestId:'next',tabId:4,frameId:2,type:'xmlhttprequest',url:'https://cdn.test/next-api'};spa.handlers.before({...next,requestHeaders:[]});spa.handlers.response({...next,statusCode:200,responseHeaders:[{name:'Content-Type',value:'text/plain'}]});assert(spa.filters.has('next'),'A new SPA page must reset the previous manifest latch');spa.filters.get('next').ondata({data:Uint8Array.from(Buffer.from('#EXTM3U\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST')).buffer});assert.equal(spa.sent.filter(x=>x.kind==='candidate').at(-1).pageUrl,'https://page.test/next');console.log('Stale response exclusion and per-page deep detection reset: PASS');
+
+// The exact address a playing element uses is reported once, so only that candidate is marked played.
+const play=fixture(script),before=play.sent.length;
+play.handlers.message({kind:'stream-signal',signal:'PLAYBACK_PROGRESS',videoElements:1,playingUrl:'https://cdn.test/a/index.m3u8'},{frameId:2,tab:{id:4,url:'https://page.test/post'}});
+play.handlers.message({kind:'stream-signal',signal:'PLAYBACK_PROGRESS',videoElements:1,playingUrl:'blob:https://page.test/x'},{frameId:2,tab:{id:4,url:'https://page.test/post'}});
+const playing=play.sent.slice(before).filter(x=>x.kind==='element-playing');
+assert.equal(playing.length,1,'a blob source is not an address and is not reported');
+assert.equal(playing[0].url,'https://cdn.test/a/index.m3u8');assert.equal(playing[0].tabId,4);assert.equal(playing[0].pageUrl,'https://page.test/post');
+console.log('Per-element playback address: PASS');

@@ -15,6 +15,7 @@ public final class MediaDetector {
     pageTitles.clear();
     groups.clear();
     exact.clear();
+    playing.clear();
     performanceMetrics = null;
     detectionDiagnostics = null;
   }
@@ -73,10 +74,28 @@ public final class MediaDetector {
           if (Objects.equals(resourcePages.get(url), current.getPageUrl())) scoped.put(url, h);
         });
     meta.put("detectionSource", current.getSource());
+    boolean pagePlayed =
+        detectionDiagnostics != null && detectionDiagnostics.optInt("playbackObserved") > 0;
     if (detectionDiagnostics != null)
-      meta.put(
-          "geckoPlaybackObserved",
-          Boolean.toString(detectionDiagnostics.optInt("playbackObserved") > 0));
+      meta.put("geckoPlaybackObserved", Boolean.toString(pagePlayed));
+    // Per candidate: was this exact address the source of a media element seen playing, did
+    // something on the page play, or was no playback seen at all.
+    meta.put(
+        "playbackState",
+        playing.contains(current.getUrl())
+            ? "ELEMENT_PLAYING"
+            : pagePlayed ? "PAGE_PLAYING" : "NOT_OBSERVED");
+    meta.put("candidateEvidence", CandidateEvidence.of(current).name());
+    var access = com.adownloader.app.download.CandidateAccess.get(current.getUrl());
+    meta.put("accessState", access.state().name());
+    if (!access.refusal().isEmpty()) meta.put("accessRefusal", access.refusal());
+    List<CandidateGroups.Group> grouped =
+        CandidateGroups.group(snapshot(), com.adownloader.app.download.CandidateAccess::get);
+    meta.put("candidatesOnPage", String.valueOf(grouped.size()));
+    for (CandidateGroups.Group g : grouped)
+      if (g.primary().getUrl().equals(current.getUrl())
+          || g.related().stream().anyMatch(m -> m.candidate().getUrl().equals(current.getUrl())))
+        meta.put("relatedCandidates", String.valueOf(g.related().size()));
     meta.put("requestContextVersion", "2");
     meta.put("requestContexts", new org.json.JSONObject(scoped).toString());
     Map<String, String> origins = new LinkedHashMap<>();
@@ -96,6 +115,29 @@ public final class MediaDetector {
 
   private final LinkedHashMap<String, MediaCandidate> groups = new LinkedHashMap<>();
   private final Map<String, String> exact = new HashMap<>();
+  // Addresses a media element of this page was seen playing (its currentSrc while time advanced).
+  private final LinkedHashSet<String> playing = new LinkedHashSet<>();
+
+  /**
+   * A media element of the bound page played {@code url} (time advanced with this as its source).
+   * Marks the candidate with exactly that address; any other candidate keeps its own state.
+   */
+  public synchronized void markPlaying(String url, String page) {
+    if (url == null || boundPage != null && !pageKey(boundPage).equals(pageKey(page))) return;
+    if (!playing.add(url)) return;
+    while (playing.size() > 16) playing.remove(playing.iterator().next());
+    for (Map.Entry<String, MediaCandidate> entry : groups.entrySet()) {
+      MediaCandidate c = entry.getValue();
+      if (!c.getUrl().equals(url)) continue;
+      Map<String, String> meta = new LinkedHashMap<>(c.getMetadata());
+      meta.put("playbackState", "ELEMENT_PLAYING");
+      MediaCandidate marked =
+          new MediaCandidate(
+              c.getUrl(), c.getType(), c.getSource(), c.getPageUrl(), c.getHeaders(), c.getDetectedAt(), meta);
+      entry.setValue(marked);
+      if (listener != null) listener.onCandidateAdded(marked, groups.size());
+    }
+  }
   private final Listener listener;
 
   public MediaDetector(Listener listener) {
@@ -109,6 +151,7 @@ public final class MediaDetector {
     performanceMetrics = null;
     groups.clear();
     exact.clear();
+    playing.clear();
     if (listener != null) listener.onCandidateAdded(null, 0);
   }
 
@@ -178,6 +221,7 @@ public final class MediaDetector {
                       && !n.equalsIgnoreCase("cookie"));
     Map<String, String> meta = new LinkedHashMap<>(metadata);
     if (mime != null && !mime.isBlank()) meta.put("mime", mime);
+    if (playing.contains(clean)) meta.put("playbackState", "ELEMENT_PLAYING");
     MediaCandidate next =
         new MediaCandidate(clean, type, source, page, safe, System.currentTimeMillis(), meta);
     String exactKey = next.getExactKey(), key = exact.getOrDefault(exactKey, next.getIdentityKey());
@@ -298,6 +342,13 @@ public final class MediaDetector {
   private static MediaCandidate.MediaType classify(String path, String contentType) {
     String mime =
         contentType == null ? "" : contentType.toLowerCase(Locale.ROOT).split(";", 2)[0].trim();
+    // Many servers label playlists text/plain or text/html. The address names a playlist and its
+    // body is parsed (and an HTML page rejected) before anything is downloaded, so the label alone
+    // must not drop it.
+    if (Set.of("text/plain", "text/html").contains(mime)) {
+      if (path.endsWith(".m3u8")) return MediaCandidate.MediaType.HLS;
+      if (path.endsWith(".mpd")) return MediaCandidate.MediaType.DASH;
+    }
     if (mime.contains("mpegurl")) return MediaCandidate.MediaType.HLS;
     if (mime.contains("dash+xml")) return MediaCandidate.MediaType.DASH;
     if (mime.startsWith("video/")) return MediaCandidate.MediaType.VIDEO;

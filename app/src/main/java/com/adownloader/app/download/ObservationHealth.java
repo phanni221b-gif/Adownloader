@@ -38,7 +38,28 @@ public final class ObservationHealth {
           "captureStartMessages",
           "captureEndMessages",
           "sessionPortsBound",
-          "unattributedMessages");
+          "unattributedMessages",
+          "playbackReports",
+          "elementPlayingReports");
+
+  /**
+   * One word for what the counts above add up to, so a report says which of these happened:
+   * NOT_RUNNING (extension not installed, or no message from its background page ever arrived),
+   * PLAYER_MEDIA_OBSERVED (the player's own media requests were seen), PLAYBACK_REQUESTS_INVISIBLE
+   * (something played but none of its media requests were visible, e.g. the built-in HLS player),
+   * NO_PLAYBACK_SEEN (observation ran, but nothing was seen playing or requesting media).
+   */
+  static String verdict(Map<String, Object> s) {
+    if (!"INSTALLED".equals(s.get("extensionState")) || n(s, "backgroundMessages") == 0) return "NOT_RUNNING";
+    if (n(s, "playerMediaSuccess") + n(s, "playerMediaFailure") + n(s, "captureStartMessages") > 0)
+      return "PLAYER_MEDIA_OBSERVED";
+    if (n(s, "playbackReports") + n(s, "elementPlayingReports") > 0) return "PLAYBACK_REQUESTS_INVISIBLE";
+    return "NO_PLAYBACK_SEEN";
+  }
+
+  private static long n(Map<String, Object> s, String key) {
+    return s.get(key) instanceof Number v ? v.longValue() : 0;
+  }
 
   public static void install(Install state) {
     install = state;
@@ -73,6 +94,7 @@ public final class ObservationHealth {
       AtomicLong v = counts.get(c);
       out.put(c, v == null ? 0 : v.get());
     }
+    out.put("observationVerdict", verdict(out));
     return out;
   }
 

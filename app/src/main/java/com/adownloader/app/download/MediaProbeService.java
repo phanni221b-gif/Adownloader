@@ -78,7 +78,7 @@ public final class MediaProbeService implements AutoCloseable {
             : null;
     try (var scope = FailureDiagnostics.activate(local == null ? parent : local)) {
       try {
-        return get(
+        MediaProbeResult result = get(
             item.getUrl(),
             item.getType(),
             item.getHeaders(),
@@ -90,7 +90,10 @@ public final class MediaProbeService implements AutoCloseable {
             frameScope(item),
             item.getMetadata().getOrDefault("mediaObservedAt", ""),
             item.getMetadata().getOrDefault("playerPath", ""));
+        CandidateAccess.readable(item.getUrl(), result);
+        return result;
       } catch (Exception failure) {
+        if (!(failure instanceof TransferControl.Stopped)) CandidateAccess.failed(item.getUrl(), failure);
         if (local != null && !(failure instanceof TransferControl.Stopped))
           local.fail(failure, FailureDiagnostics.category(failure), "PROBE_FAILURE");
         throw failure;
@@ -248,7 +251,17 @@ public final class MediaProbeService implements AutoCloseable {
       MediaProbeResult ready = found.result;
       if (ready != null
           && ready.expiresAt > System.currentTimeMillis()
-          && !ready.requiresCookieSession) return ready;
+          && !ready.requiresCookieSession) {
+        // The playlists were read earlier (the media list preview), in that preview's own record.
+        // Say so here, in order, so the transfer's report does not show its segments before any
+        // playlist was read; ageMs tells how old the reused reading is.
+        FailureDiagnostics.event(
+            Map.of(
+                "action", "MANIFEST_REUSED",
+                "manifest", ready.manifestInfo,
+                "ageMs", Math.max(0, System.currentTimeMillis() - ready.fetchedAt)));
+        return ready;
+      }
     }
     return fetchWithSource(source, url, type, null);
   }
@@ -484,8 +497,24 @@ public final class MediaProbeService implements AutoCloseable {
     manifestInfo.put("variantCount", variantCount(root.text));
     // Read from the playlists actually received (EXT-X-KEY / EXT-X-SESSION-KEY, DASH
     // ContentProtection), never inferred from an HTTP status.
-    manifestInfo.put("protection", protection(type, root, documents));
+    String protection = protection(type, root, documents);
+    manifestInfo.put("protection", protection);
     FailureDiagnostics.event(Map.of("action", "MANIFEST_PARSED", "manifest", manifestInfo));
+    String contentKey = "";
+    if (type == MediaCandidate.MediaType.DASH) contentKey = ContentIdentity.trackKey(tracks);
+    else
+      for (ManifestParser.Track t : tracks)
+        if (!t.audio) {
+          HttpSource.Document media =
+              t.representation.isEmpty() ? root : documents.getOrDefault(t.representation, root);
+          contentKey = ContentIdentity.hlsKey(media.text);
+        }
+    ContentIdentity.Value identity =
+        new ContentIdentity.Value(
+            contentKey,
+            ContentIdentity.renditions(root.url, root.text),
+            ContentIdentity.segmentHosts(tracks),
+            protection);
     return new MediaProbeResult(
         root,
         documents,
@@ -493,7 +522,9 @@ public final class MediaProbeService implements AutoCloseable {
         Math.min(
             source.manifestEvidenceExpiresAt(),
             Math.min(System.currentTimeMillis() + ttl, expiry(url))),
-        source.hasResponseCookies());
+        source.hasResponseCookies(),
+        identity,
+        manifestInfo);
   }
 
   private HttpSource.Document document(

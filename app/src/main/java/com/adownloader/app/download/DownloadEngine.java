@@ -99,6 +99,18 @@ public final class DownloadEngine {
         || category == DownloadError.Category.ACCESS_BLOCKED;
   }
 
+  /**
+   * Whether reading the playlist again can help a refused segment. A plain refusal may be an
+   * expired signed address, which a fresh playlist replaces. A challenge or sign-in page is the
+   * server explicitly refusing this client; new segment addresses from the same server do not
+   * change that, so the playlist is not requested again and the refusal is reported as is.
+   */
+  static boolean refreshHelps(DownloadError error) {
+    if (!refreshable(error.category)) return false;
+    String body = error.diagnostic == null ? "" : error.diagnostic.body;
+    return !body.equals("challenge") && !body.equals("login");
+  }
+
   /** Concurrent segment requests per track; the plan order is kept for the mux. */
   static final int SEGMENT_PARALLELISM = 4;
 
@@ -324,6 +336,14 @@ public final class DownloadEngine {
               if (planRefreshed
                   || type == MediaCandidate.MediaType.RELAY_HLS
                   || !refreshable(expired.category)) throw expired;
+              if (!refreshHelps(expired)) {
+                FailureDiagnostics.event(
+                    Map.of(
+                        "action", "REFRESH_SKIPPED",
+                        "stage", track.audio ? "AUDIO_SEGMENT" : "VIDEO_SEGMENT",
+                        "body", HttpSource.bodyToken(expired)));
+                throw expired;
+              }
               planRefreshed = true;
               List<ManifestParser.Track> fresh;
               try {
