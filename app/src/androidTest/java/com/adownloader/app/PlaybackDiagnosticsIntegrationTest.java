@@ -98,7 +98,8 @@ public class PlaybackDiagnosticsIntegrationTest {
         // requests start a few seconds after load and repeat; the video loops.
         String blocked = "http://127.0.0.2:" + port + "/seg/blocked0.ts";
         bytes =
-            ("<title>diag</title><video id=v src='/direct.mp4' muted autoplay loop playsinline></video><script>"
+            ("<title>diag</title><video id=v src='/direct.mp4' muted autoplay loop playsinline></video>"
+                    + "<button onclick='v.play()' style='font-size:40px'>Play fixture</button><script>"
                     + "const tick=()=>{fetch('/seg/ok0.ts?token=SECRET').then(r=>r.arrayBuffer()).catch(()=>{});"
                     + "fetch('" + blocked + "').catch(()=>{});"
                     + "const v=document.getElementById('v');if(v.paused)v.play().catch(()=>{});};"
@@ -134,8 +135,20 @@ public class PlaybackDiagnosticsIntegrationTest {
     Map<String, Object> report = Map.of();
     boolean ok = false, blocked = false, sampled = false, progressed = false;
     long end = System.currentTimeMillis() + 90000;
+    long tapped = 0;
     while (System.currentTimeMillis() < end && !(ok && blocked && sampled && progressed)) {
       Thread.sleep(1000);
+      // GeckoView starts playback on a user gesture, as in the other playback tests; tap again
+      // every 10 s while the video has not advanced.
+      if (!progressed && System.currentTimeMillis() - tapped > 10000) {
+        var button =
+            androidx.test.uiautomator.UiDevice.getInstance(app)
+                .findObject(androidx.test.uiautomator.By.text("Play fixture"));
+        if (button != null) {
+          button.click();
+          tapped = System.currentTimeMillis();
+        }
+      }
       report = session.report(null);
       Map<String, Object> net = (Map<String, Object>) report.get("playerNetwork");
       for (Object h : (List<Object>) net.get("hosts")) {
