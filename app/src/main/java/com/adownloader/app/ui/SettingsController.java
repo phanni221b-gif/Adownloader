@@ -68,7 +68,7 @@ public final class SettingsController {
         .setOnClickListener(v -> DeviceDiagnostics.show(activity));
     activity
         .findViewById(R.id.setting_failure_share)
-        .setOnClickListener(v -> FailureJournalUi.share(activity, 0));
+        .setOnClickListener(v -> FailureJournalUi.download(activity, 0));
     activity
         .findViewById(R.id.setting_failure_clear)
         .setOnClickListener(v -> FailureJournalUi.clear(activity));
@@ -108,7 +108,7 @@ public final class SettingsController {
             : "꺼짐 · 탭해서 켜면 진행 상황과 완료를 알려 줍니다");
     activity.findViewById(R.id.background_state).setVisibility(View.GONE);
     row(R.id.setting_diagnostics, "기기 진단 정보", "버전·화면 정보만 담습니다. 주소·쿠키는 포함하지 않습니다");
-    row(R.id.setting_failure_share, "최근 실패 보고서 공유", "기기에만 저장된 실패 기록을 직접 보낼 때만 내보냅니다");
+    row(R.id.setting_failure_share, "최근 실패 보고서 다운로드", "다운로드/ADownloader/Diagnostics 폴더에 JSON 파일로 저장합니다");
     row(R.id.setting_failure_clear, "진단 기록 모두 삭제", "기기에 저장된 실패 기록을 지웁니다");
   }
 

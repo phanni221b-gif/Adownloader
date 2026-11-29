@@ -26,7 +26,9 @@ import org.junit.runner.RunWith;
  * (the "dom-media" candidate in the field reports): GeckoView plays it with its built-in HLS player.
  * The local server records what that player actually sends, and the test records what the
  * extension (webRequest, manifest capture, playback diagnostic) could see of it. The facts are
- * logged under NATIVE_HLS_FACTS for the CI log; the assertions pin only what the app must report.
+ * logged under NATIVE_HLS_FACTS for the CI log. The segment host refuses a request that carries the
+ * page as Referer (as in field report F-b8544281) while it serves the player, and the detected
+ * candidate must then download completely.
  */
 @RunWith(AndroidJUnit4.class)
 public class NativeHlsObservationTest {
@@ -104,6 +106,11 @@ public class NativeHlsObservationTest {
         type = "application/vnd.apple.mpegurl";
         extra = "Set-Cookie: cdn=1; Path=/\r\n";
         bytes = fixture(path.substring(5).replaceAll("\\?.*", ""));
+      } else if (path.startsWith("/cdn/") && h.containsKey("referer")) {
+        // The segment host of field report F-b8544281: the built-in player's requests (no Referer)
+        // are served, a request carrying the page as Referer gets a challenge page.
+        status = "403 Forbidden";
+        bytes = "<html><title>Just a moment...</title>challenge</html>".getBytes(StandardCharsets.UTF_8);
       } else if (path.startsWith("/cdn/")) {
         type = "video/mp2t";
         bytes = fixture(path.substring(5).replaceAll("\\?.*", ""));
@@ -188,11 +195,52 @@ public class NativeHlsObservationTest {
           .put("path", URI.create(c.getUrl()).getPath()).put("host", URI.create(c.getUrl()).getHost()));
     log("candidates", candidates.toString());
 
-    // What must hold for the diagnostic to be trustworthy on this path: the in-page element is
-    // reported with its playback path, and the report states what the extension could see.
+    // The page's own element is reported as played by the built-in HLS player.
     Map<String, Object> el =
         (Map<String, Object>) ((List<Object>) ((Map<String, Object>) report.get("playback")).get("elements")).get(0);
     assertEquals("the direct playlist source is reported as the built-in HLS path: " + el, "native-hls", el.get("path"));
-    assertTrue("the playlist was requested by the player", hits("/cdn/playlist.m3u8") >= 1);
+    assertTrue("the video played in the browser", progressed);
+    long playerRefusals;
+    synchronized (requests) {
+      playerRefusals = requests.stream().filter(r -> r.optString("path").endsWith(".ts") && r.has("referer")).count();
+    }
+    assertEquals("the built-in player sends no Referer for segments", 0, playerRefusals);
+
+    // The candidate carries the playback path, and its download is fetched the way the player did.
+    MediaCandidate hls = null;
+    for (MediaCandidate c : browser().getDetector().snapshot())
+      if (c.getType() == MediaCandidate.MediaType.HLS && "NATIVE_HLS".equals(c.getMetadata().get("playerPath"))) hls = c;
+    assertNotNull("an HLS candidate marked NATIVE_HLS: " + candidates, hls);
+    int before = requests.size();
+    com.adownloader.app.jobs.DownloadJobs jobs = com.adownloader.app.jobs.DownloadJobs.get(context);
+    CountDownLatch ready = new CountDownLatch(1);
+    jobs.whenReady(ready::countDown);
+    assertTrue(ready.await(15, TimeUnit.SECONDS));
+    java.util.concurrent.atomic.AtomicLong id = new java.util.concurrent.atomic.AtomicLong(-1);
+    CountDownLatch saved = new CountDownLatch(1);
+    jobs.enqueue(hls, v -> { id.set(v); saved.countDown(); });
+    assertTrue(saved.await(15, TimeUnit.SECONDS));
+    long until = System.currentTimeMillis() + 60000;
+    com.adownloader.app.jobs.DownloadJobStore.Job job = null;
+    while (System.currentTimeMillis() < until) {
+      job = jobs.store.get(id.get());
+      if (job.state == com.adownloader.app.jobs.DownloadJobStore.State.COMPLETED
+          || job.state == com.adownloader.app.jobs.DownloadJobStore.State.FAILED
+          || job.state == com.adownloader.app.jobs.DownloadJobStore.State.NEEDS_REFRESH) break;
+      Thread.sleep(200);
+    }
+    JSONArray downloader;
+    synchronized (requests) {
+      downloader = new JSONArray(requests.subList(before, requests.size()));
+    }
+    log("download", downloader.toString());
+    try {
+      assertEquals("error=" + job.error + " requests=" + downloader, com.adownloader.app.jobs.DownloadJobStore.State.COMPLETED, job.state);
+      for (int i = 0; i < downloader.length(); i++)
+        assertFalse("no download request carries a Referer: " + downloader.get(i), downloader.getJSONObject(i).has("referer"));
+    } finally {
+      if (job != null && job.uri != null && !job.uri.isEmpty())
+        context.getContentResolver().delete(Uri.parse(job.uri), null, null);
+    }
   }
 }

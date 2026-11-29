@@ -303,21 +303,60 @@ public class FailureJournalIntegrationTest {
     ins.runOnMainSync(monitor::close);
   }
 
+  /** Our own Download/ADownloader/Diagnostics/ rows, oldest first: (uri, name, json). */
+  private List<Object[]> savedDiagnostics() throws Exception {
+    List<Object[]> out = new ArrayList<>();
+    Uri collection =
+        android.provider.MediaStore.Downloads.getContentUri(
+            android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
+    try (android.database.Cursor c =
+        context
+            .getContentResolver()
+            .query(
+                collection,
+                new String[] {
+                  android.provider.MediaStore.MediaColumns._ID,
+                  android.provider.MediaStore.MediaColumns.DISPLAY_NAME
+                },
+                android.provider.MediaStore.MediaColumns.RELATIVE_PATH + "=?",
+                new String[] {com.adownloader.app.ui.DiagnosticDownloads.FOLDER},
+                android.provider.MediaStore.MediaColumns._ID + " ASC")) {
+      while (c != null && c.moveToNext()) {
+        Uri uri = ContentUris.withAppendedId(collection, c.getLong(0));
+        try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+          out.add(
+              new Object[] {uri, c.getString(1), new String(in.readAllBytes(), StandardCharsets.UTF_8)});
+        }
+      }
+    }
+    return out;
+  }
+
   @Test
-  public void settingsShareButtonLaunchesAJsonChooserAndDeviceDiagnosticsButtonIsConnected()
+  public void settingsDownloadButtonSavesJsonToDownloadsWithoutShareSheetAndDeviceDiagnosticsButtonIsConnected()
       throws Exception {
+    for (Object[] old : savedDiagnostics()) context.getContentResolver().delete((Uri) old[0], null, null);
     JSONObject report = runFailure();
     var ins = InstrumentationRegistry.getInstrumentation();
-    java.util.concurrent.atomic.AtomicReference<Intent> captured =
+    java.util.concurrent.atomic.AtomicReference<Intent> viewed =
         new java.util.concurrent.atomic.AtomicReference<>();
-    CountDownLatch chosen = new CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicInteger choosers = new java.util.concurrent.atomic.AtomicInteger();
+    CountDownLatch opened = new CountDownLatch(1);
     android.app.Instrumentation.ActivityMonitor monitor =
         new android.app.Instrumentation.ActivityMonitor() {
           @Override
           public android.app.Instrumentation.ActivityResult onStartActivity(Intent intent) {
-            if (Intent.ACTION_CHOOSER.equals(intent.getAction())) {
-              captured.set(intent);
-              chosen.countDown();
+            if (Intent.ACTION_CHOOSER.equals(intent.getAction())
+                || Intent.ACTION_SEND.equals(intent.getAction())) {
+              choosers.incrementAndGet();
+              return new android.app.Instrumentation.ActivityResult(
+                  android.app.Activity.RESULT_CANCELED, new Intent());
+            }
+            if (Intent.ACTION_VIEW.equals(intent.getAction())
+                && intent.getData() != null
+                && "content".equals(intent.getData().getScheme())) {
+              viewed.set(intent);
+              opened.countDown();
               return new android.app.Instrumentation.ActivityResult(
                   android.app.Activity.RESULT_CANCELED, new Intent());
             }
@@ -326,6 +365,7 @@ public class FailureJournalIntegrationTest {
         };
     ins.addMonitor(monitor);
     MainActivity activity = null;
+    List<Object[]> saved = List.of();
     try {
       activity =
           (MainActivity)
@@ -341,35 +381,70 @@ public class FailureJournalIntegrationTest {
                 .setSelectedItemId(R.id.nav_settings);
           });
       ins.waitForIdleSync();
-      ins.runOnMainSync(
-          () -> {
-            var button = screen.findViewById(R.id.setting_failure_share);
-            button.requestRectangleOnScreen(
-                new android.graphics.Rect(0, 0, button.getWidth(), button.getHeight()), true);
-            button.performClick();
-          });
-      assertTrue(chosen.await(10, TimeUnit.SECONDS));
-      Intent send = (Intent) captured.get().getParcelableExtra(Intent.EXTRA_INTENT);
-      assertEquals(Intent.ACTION_SEND, send.getAction());
-      assertEquals("application/json", send.getType());
-      Uri uri = (Uri) send.getParcelableExtra(Intent.EXTRA_STREAM);
-      try (InputStream input = context.getContentResolver().openInputStream(uri)) {
-        JSONObject shared =
-            new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
-        assertEquals(report.getString("failureId"), shared.getString("failureId"));
-      }
-      File proof = new File("/sdcard/Download/Adownloader-ui-proof/failure-journal-settings.png");
+      Runnable click =
+          () ->
+              ins.runOnMainSync(
+                  () -> {
+                    var button = screen.findViewById(R.id.setting_failure_share);
+                    button.requestRectangleOnScreen(
+                        new android.graphics.Rect(0, 0, button.getWidth(), button.getHeight()), true);
+                    button.performClick();
+                  });
+      var device = androidx.test.uiautomator.UiDevice.getInstance(ins);
+      click.run();
+      var open =
+          device.wait(
+              androidx.test.uiautomator.Until.findObject(
+                  androidx.test.uiautomator.By.text("파일 열기")),
+              10000);
+      assertNotNull("the saved sheet offers to open the file", open);
+      assertNotNull(
+          "the saved sheet names the folder",
+          device.findObject(
+              androidx.test.uiautomator.By.textContains("Download/ADownloader/Diagnostics/")));
+      File proof = new File("/sdcard/Download/Adownloader-ui-proof/failure-journal-download.png");
       proof.getParentFile().mkdirs();
-      androidx.test.uiautomator.UiDevice.getInstance(ins).takeScreenshot(proof);
+      device.takeScreenshot(proof);
+      saved = savedDiagnostics();
+      assertEquals(1, saved.size());
+      String firstName = (String) saved.get(0)[1];
+      assertTrue(firstName, firstName.startsWith("Adownloader-Failure-") && firstName.endsWith(".json"));
+      assertEquals(
+          report.getString("failureId"),
+          new JSONObject((String) saved.get(0)[2]).getString("failureId"));
+      open.click();
+      assertTrue("the open action views the saved file", opened.await(10, TimeUnit.SECONDS));
+      assertEquals(saved.get(0)[0], viewed.get().getData());
+      assertEquals("application/json", viewed.get().getType());
+      device.pressBack();
+      ins.waitForIdleSync();
+
+      // Saving the same report again keeps the first file and adds a new name.
+      click.run();
+      long until = System.currentTimeMillis() + 10000;
+      do {
+        Thread.sleep(200);
+        saved = savedDiagnostics();
+      } while (saved.size() < 2 && System.currentTimeMillis() < until);
+      assertEquals(2, saved.size());
+      assertNotEquals(saved.get(0)[1], saved.get(1)[1]);
+      assertEquals(firstName, saved.get(0)[1]);
+      assertEquals(
+          report.getString("failureId"),
+          new JSONObject((String) saved.get(0)[2]).getString("failureId"));
+      assertEquals("no share sheet is opened", 0, choosers.get());
+      device.pressBack();
+      ins.waitForIdleSync();
+
       ins.runOnMainSync(() -> screen.findViewById(R.id.setting_diagnostics).performClick());
       assertNotNull(
-          androidx.test.uiautomator.UiDevice.getInstance(ins)
-              .wait(
-                  androidx.test.uiautomator.Until.findObject(
-                      androidx.test.uiautomator.By.res(context.getPackageName(), "action_title")
-                          .text("기기 진단 정보")),
-                  3000));
+          device.wait(
+              androidx.test.uiautomator.Until.findObject(
+                  androidx.test.uiautomator.By.res(context.getPackageName(), "action_title")
+                      .text("기기 진단 정보")),
+              3000));
     } finally {
+      for (Object[] row : saved) context.getContentResolver().delete((Uri) row[0], null, null);
       if (activity != null) {
         MainActivity screen = activity;
         ins.runOnMainSync(screen::finish);

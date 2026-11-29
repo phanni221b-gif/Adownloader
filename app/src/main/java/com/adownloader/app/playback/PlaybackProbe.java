@@ -64,7 +64,8 @@ public final class PlaybackProbe {
     }
     return new HttpSource(c.getUrl(), c.getHeaders(), control)
         .pageContext(c.getPageUrl())
-        .browserScope(tab, frame);
+        .browserScope(tab, frame)
+        .playerPath(c.getMetadata().getOrDefault("playerPath", ""));
   }
 
   public static PlaybackProbe run(
