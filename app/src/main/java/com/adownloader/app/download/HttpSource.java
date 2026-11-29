@@ -488,7 +488,7 @@ public final class HttpSource implements AutoCloseable {
                 : 403,
             lastRedirects,
             "",
-            "UNKNOWN",
+            bodyToken(first),
             "native",
             "SEGMENT_NATIVE_BLOCKED",
             lastSentNames.getOrDefault(url, java.util.List.of()));
@@ -520,7 +520,7 @@ public final class HttpSource implements AutoCloseable {
                   : 0,
               0,
               "",
-              "UNKNOWN",
+              bodyToken(bridgeFailure),
               "content-script",
               "SEGMENT_CONTENT_SCRIPT_BLOCKED",
               java.util.List.of());
@@ -531,6 +531,8 @@ public final class HttpSource implements AutoCloseable {
         // hundreds of repeats. A host the bridge can serve is left usable (never marked here).
         String blockedHost = hostOf(url);
         if (!blockedHost.isEmpty() && !contentScriptHosts.contains(blockedHost)) {
+          if (first instanceof DownloadError d && d.diagnostic != null)
+            blockedBodies.putIfAbsent(blockedHost, d.diagnostic.body);
           blockedHosts.add(blockedHost);
           if (blockedHostRecorded.add(blockedHost))
             FailureDiagnostics.event(
@@ -548,8 +550,22 @@ public final class HttpSource implements AutoCloseable {
           .diagnostic(
               new HlsDiagnostic(
                   url, 403, "", 0, "segment",
-                  HlsDiagnostic.Stage.VARIANT_HTTP, "", DownloadError.Category.ACCESS_BLOCKED));
+                  HlsDiagnostic.Stage.VARIANT_HTTP, "", DownloadError.Category.ACCESS_BLOCKED,
+                  blockedBodies.getOrDefault(hostOf(url), "")));
     }
+  }
+
+  // What each blocked host actually answered (challenge / page / ""), kept for its fast failures.
+  private final Map<String, String> blockedBodies = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** The refusal body an error carries, as the report's body token; UNKNOWN when none was read. */
+  static String bodyToken(Exception e) {
+    if (!(e instanceof DownloadError d) || d.diagnostic == null) return "UNKNOWN";
+    return switch (d.diagnostic.body) {
+      case "challenge" -> "HTML_CHALLENGE";
+      case "page", "login" -> "HTML";
+      default -> "UNKNOWN";
+    };
   }
 
   private final java.util.concurrent.atomic.AtomicInteger blockedSkips =
@@ -790,26 +806,15 @@ public final class HttpSource implements AutoCloseable {
         current = next;
         continue;
       }
-      if (code == 401 || code == 403) {
-        String kind = "UNKNOWN";
-        try (InputStream error = connection.getErrorStream()) {
-          if (error != null) {
-            byte[] prefix = new byte[4096];
-            int n = error.read(prefix);
-            if (n > 0) kind = bodyKind(new String(prefix, 0, n, StandardCharsets.UTF_8));
-          }
-        } catch (IOException ignored) {
-        }
-        record(
-            current,
-            code,
-            hop,
-            connection.getContentType(),
-            kind,
-            transportLabel,
-            actionLabel,
-            sentNames);
-      }
+      // The refusal body was read once above (errorBody) and recorded with this response. It was
+      // previously read a second time here from the already consumed error stream, which added a
+      // duplicate record of the same response with an UNKNOWN body. It is now carried with the
+      // error, so every later record of this refusal (the transport summary, a fast-failed segment
+      // of the same host, the report) keeps what the server actually sent.
+      String refusedBody =
+          code == 401 || code == 403
+              ? errorBody.equals("HTML_CHALLENGE") ? "challenge" : errorBody.equals("HTML") ? "page" : ""
+              : "";
       if (code < 200
           || code > 299
           || (length > 0 && code != 206)
@@ -837,7 +842,8 @@ public final class HttpSource implements AutoCloseable {
                             ? HlsDiagnostic.Stage.ROOT_HTTP
                             : HlsDiagnostic.Stage.VARIANT_HTTP,
                 "",
-                failure.category));
+                failure.category,
+                refusedBody));
         release(connection);
         throw failure;
       }
@@ -1334,7 +1340,7 @@ public final class HttpSource implements AutoCloseable {
               : 403,
           lastRedirects,
           "",
-          "UNKNOWN",
+          bodyToken(first),
           "native",
           "MANIFEST_NATIVE_BLOCKED",
           lastSentNames.getOrDefault(url, java.util.List.of()));
@@ -1378,7 +1384,7 @@ public final class HttpSource implements AutoCloseable {
                 : 0,
             0,
             "",
-            "UNKNOWN",
+            bodyToken(blocked),
             "content-script",
             "CONTENT_SCRIPT_BLOCKED",
             observed.headerNames());

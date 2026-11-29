@@ -10,6 +10,12 @@ public final class MediaProbeResult {
   public final boolean requiresCookieSession;
   public final String finalManifestUrl, etag, modified, disposition, description;
   public final Map<String, HttpSource.Document> documents;
+  // What the playlists read say about the content (segment list hash, renditions, segment hosts),
+  // used to tell two addresses of the same media apart from different media.
+  public final ContentIdentity.Value identity;
+  // The privacy-safe manifest summary recorded when these playlists were parsed, so a transfer
+  // that reuses this result records the same summary in its own report.
+  final Map<String, Object> manifestInfo;
   private final List<ManifestParser.Track> plan;
 
   MediaProbeResult(
@@ -17,7 +23,11 @@ public final class MediaProbeResult {
       Map<String, HttpSource.Document> documents,
       List<ManifestParser.Track> tracks,
       long expiresAt,
-      boolean requiresCookieSession) {
+      boolean requiresCookieSession,
+      ContentIdentity.Value identity,
+      Map<String, Object> manifestInfo) {
+    this.identity = identity;
+    this.manifestInfo = Collections.unmodifiableMap(new LinkedHashMap<>(manifestInfo));
     this.requiresCookieSession = requiresCookieSession;
     this.fetchedAt = System.currentTimeMillis();
     this.expiresAt = expiresAt;

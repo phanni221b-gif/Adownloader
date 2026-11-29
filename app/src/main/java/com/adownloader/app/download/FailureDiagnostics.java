@@ -169,7 +169,10 @@ public final class FailureDiagnostics {
           "PROTECTED_RESPONSE",
           "BROWSER_COOKIE_LOOKUP",
           "SEGMENT_HTML_REJECTED",
-          "RETRY_BACKOFF");
+          "RETRY_BACKOFF",
+          "MANIFEST_REUSED",
+          "PLAN_REFRESHED",
+          "REFRESH_SKIPPED");
   private static final Set<String> BODIES =
       Set.of("HLS", "DASH", "HTML", "HTML_CHALLENGE", "MEDIA", "ENCRYPTED", "UNKNOWN");
   private static final Set<String> REASONS =
@@ -325,6 +328,12 @@ public final class FailureDiagnostics {
           "eventCount",
           "observedPlayerMediaRequestCount",
           "delayMs",
+          "ageMs",
+          "trackIndex",
+          "playbackReports",
+          "elementPlayingReports",
+          "candidatesOnPage",
+          "relatedCandidates",
           "expired",
           "extensionAgeMs",
           "lastBackgroundMessageAgoMs",
@@ -394,7 +403,8 @@ public final class FailureDiagnostics {
       case "type" -> TYPES.contains(v) ? v : "UNKNOWN";
       case "detectionSource" -> SOURCES.contains(v) ? v : "UNKNOWN";
       case "netError" -> NetworkFailure.KINDS.contains(v) ? v : "other";
-      case "extensionState", "lastReject", "lastMiss", "drmStatus", "serverRefusal", "protection", "domOrigin", "candidateKind", "playerOnFailedHost", "playerPath" ->
+      case "extensionState", "lastReject", "lastMiss", "drmStatus", "serverRefusal", "protection", "domOrigin", "candidateKind", "playerOnFailedHost", "playerPath",
+          "observationVerdict", "candidateEvidence", "playbackState", "accessState", "accessRefusal", "refusal", "failureClass" ->
           v.matches("[A-Z][A-Z0-9_]{0,47}") ? v : "UNKNOWN";
       case "observedPlayerMediaRequestScope" ->
           v.equals("recognized-media-only") ? v : null;
@@ -561,6 +571,7 @@ public final class FailureDiagnostics {
     // failing requests) stays in the report instead of being trimmed away by a long retry run.
     private final List<Map<String, Object>> events = new ArrayList<>();
     private Map<String, Object> failedEvent, lastTransport, manifest, detection;
+    private final Map<String, String> refusalBodies = new HashMap<>();
 
     public synchronized void detection(Map<String, Object> metrics) {
       detection = sanitize(metrics);
@@ -588,6 +599,18 @@ public final class FailureDiagnostics {
       // NATIVE_HLS: the page played it with GeckoView's built-in HLS player (requests invisible to
       // the extension); MSE: a script player fed by observable requests; UNKNOWN: not seen.
       m.put("playerPath", metadata.getOrDefault("playerPath", "").isEmpty() ? "UNKNOWN" : metadata.get("playerPath"));
+      // Per candidate: how it was found (page hint / player request / verified response), whether
+      // its own address was seen playing, what reading its playlist returned before the download,
+      // and how many candidates the page had and how many were the same media as this one.
+      m.put("candidateEvidence", metadata.getOrDefault("candidateEvidence", "UNKNOWN"));
+      m.put("playbackState", metadata.getOrDefault("playbackState", "UNKNOWN"));
+      m.put("accessState", metadata.getOrDefault("accessState", "UNCHECKED"));
+      if (metadata.containsKey("accessRefusal")) m.put("accessRefusal", metadata.get("accessRefusal"));
+      for (String key : List.of("candidatesOnPage", "relatedCandidates"))
+        try {
+          if (metadata.containsKey(key)) m.put(key, Integer.parseInt(metadata.get(key)));
+        } catch (NumberFormatException ignored) {
+        }
       m.put("identityHash", hash(UUID.randomUUID() + "|" + url));
       m.put("candidateCreated", !url.isEmpty());
       m.put("titlePresent", !metadata.getOrDefault("title", "").isBlank());
@@ -633,6 +656,18 @@ public final class FailureDiagnostics {
           phase = Stage.valueOf(s);
         } catch (Exception ignored) {
         }
+      // A summary of a refusal already recorded for this host (the transport summary, a fast-failed
+      // segment) keeps the refusal kind the server actually sent instead of reporting it UNKNOWN.
+      if ("UNKNOWN".equals(safe.get("body"))
+          && safe.get("host") instanceof String h
+          && !h.isEmpty()
+          && refusalBodies.containsKey(h)) safe.put("body", refusalBodies.get(h));
+      if (safe.get("host") instanceof String h
+          && !h.isEmpty()
+          && safe.get("body") instanceof String b
+          && Set.of("HTML_CHALLENGE", "HTML").contains(b)
+          && safe.get("status") instanceof Number st
+          && st.intValue() >= 400) refusalBodies.putIfAbsent(h, b);
       if (raw.containsKey("transport")) lastTransport = safe;
       if (safe.get("manifest") instanceof Map<?, ?> m) {
         Map<String, Object> value = new LinkedHashMap<>();
@@ -727,6 +762,27 @@ public final class FailureDiagnostics {
       failure.put("httpStatus", evidence.getOrDefault("status", 0));
       // How a connection-level failure happened (dns, refused, reset, timeout, tls…), when known.
       if (evidence.get("netError") instanceof String kind) failure.put("netError", kind);
+      // What the refusal was, from the response the failing request actually received.
+      String refusal = "NONE";
+      if (Set.of(
+              DownloadError.Category.ACCESS_BLOCKED,
+              DownloadError.Category.AUTH,
+              DownloadError.Category.EXPIRED_URL)
+          .contains(category)) {
+        refusal =
+            error instanceof DownloadError d && d.diagnostic != null
+                ? CandidateAccess.refusal(d.diagnostic)
+                : "ACCESS_DENIED";
+        Object body = evidence.get("body");
+        if (refusal.startsWith("HTTP_") || refusal.equals("ACCESS_DENIED")) {
+          if ("HTML_CHALLENGE".equals(body)) refusal = "HTML_CHALLENGE";
+          else if ("HTML".equals(body)) refusal = "HTML_PAGE";
+          else if (refusalBodies.containsKey(String.valueOf(evidence.get("host"))))
+            refusal = refusalBodies.get(String.valueOf(evidence.get("host"))).equals("HTML_CHALLENGE")
+                ? "HTML_CHALLENGE" : "HTML_PAGE";
+        }
+      }
+      failure.put("refusal", refusal);
       if (error instanceof DownloadError d && d.diagnostic != null) {
         failure.put("httpStatus", d.diagnostic.status);
         failure.put("redirects", d.diagnostic.redirects);
@@ -800,11 +856,13 @@ public final class FailureDiagnostics {
           if ("HTML_CHALLENGE".equals(e.get("body"))) challenge = true;
           if (Boolean.TRUE.equals(e.get("cookiePresent"))) cookie = true;
         }
+      if ("HTML_CHALLENGE".equals(failure.get("refusal"))) challenge = true;
       a.put(
           "serverRefusal",
           challenge
               ? "HTML_CHALLENGE"
               : Set.of(401, 403, 407, 429, 451).contains(status) ? "HTTP_" + status : "NONE");
+      a.put("failureClass", failureClass(String.valueOf(failure.get("category")), a));
       a.put(
           "redirectedToOtherHost",
           failure.get("redirects") instanceof Number r
@@ -818,6 +876,27 @@ public final class FailureDiagnostics {
           "playerOnFailedHost",
           player == null ? "NOT_OBSERVED" : player >= 200 && player < 300 ? "OK" : "ERROR");
       return a;
+    }
+
+    /**
+     * Which kind of failure this is, kept apart: DRM_PROTECTED only when a playlist that was read
+     * declares a DRM key system (or the parser refused one); SERVER_REFUSED when the server answered
+     * with a refusal; NETWORK for connection-level and transient server errors; UNSUPPORTED_CONTENT
+     * for media the app cannot save (live, format, codec); STORAGE for the device; APP_ERROR for a
+     * failure inside the app with no server or content cause.
+     */
+    static String failureClass(String category, Map<String, Object> analysis) {
+      if ("DRM".equals(category) || "DRM".equals(analysis.get("drmStatus"))) return "DRM_PROTECTED";
+      return switch (category) {
+        case "ACCESS_BLOCKED", "AUTH", "EXPIRED_URL" -> "SERVER_REFUSED";
+        case "NETWORK", "SERVER" -> "NETWORK";
+        case "STORAGE", "STORAGE_FULL" -> "STORAGE";
+        case "ENCRYPTION_UNSUPPORTED", "UNSUPPORTED_FORMAT", "UNSUPPORTED_CODEC", "LIVE_UNSUPPORTED",
+            "HLS_GAP", "HLS_UNSUPPORTED", "HLS_DISCONTINUITY", "DASH_MULTIPERIOD", "MANIFEST_INVALID" ->
+            "UNSUPPORTED_CONTENT";
+        case "CANCELED" -> "CANCELED";
+        default -> "APP_ERROR";
+      };
     }
 
     /** Milliseconds from the first to the last event of each stage, in the order stages ran. */

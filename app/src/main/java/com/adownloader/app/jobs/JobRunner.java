@@ -40,8 +40,18 @@ public final class JobRunner {
                 "detectionSource",
                 "frameHost",
                 "requestContextVerified",
-                "geckoPlaybackObserved"))
-          diagnosticMetadata.put(key, diagnosticJson.optString(key));
+                "geckoPlaybackObserved",
+                // Recorded with the candidate but previously dropped here, so a job report always
+                // showed them as UNKNOWN.
+                "playerPath",
+                "domOrigin",
+                "playbackState",
+                "candidateEvidence",
+                "accessState",
+                "accessRefusal",
+                "candidatesOnPage",
+                "relatedCandidates"))
+          if (diagnosticJson.has(key)) diagnosticMetadata.put(key, diagnosticJson.optString(key));
       diagnostics =
           new FailureDiagnostics.Session(
               job.id,

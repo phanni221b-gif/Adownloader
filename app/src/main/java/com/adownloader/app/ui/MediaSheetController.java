@@ -85,32 +85,53 @@ public final class MediaSheetController {
     return label.equals("동영상 다운로드") ? "영상 " + String.format(Locale.ROOT, "%02d", index + 1) : label;
   }
 
+  // The candidates last shown, regrouped whenever a playlist check finishes.
+  private List<MediaCandidate> shown = List.of();
+
+  /**
+   * One entry per media: candidates whose playlists show the same content (or a rendition of it)
+   * are one entry, with the other addresses listed under it; anything not proven the same stays a
+   * separate entry.
+   */
+  static List<com.adownloader.app.media.CandidateGroups.Group> groups(List<MediaCandidate> sorted) {
+    return com.adownloader.app.media.CandidateGroups.group(sorted, CandidateAccess::get);
+  }
+
   public void update(List<MediaCandidate> candidates) {
     if (closed || dialog == null || !dialog.isShowing() || activeAdapter == null) return;
     List<MediaCandidate> sorted = ordered(candidates);
+    shown = sorted;
+    regroup();
+    loadPreviews(sorted, activeAdapter);
+  }
+
+  private void regroup() {
+    if (closed || activeAdapter == null) return;
+    var grouped = groups(shown);
     activeAdapter.items.clear();
-    activeAdapter.items.addAll(sorted);
+    activeAdapter.items.addAll(grouped);
     activeAdapter.notifyDataSetChanged();
     if (activeContent != null) {
       ((TextView) activeContent.findViewById(R.id.sheet_title))
-          .setText("감지된 미디어" + (candidates.isEmpty() ? "" : " " + candidates.size()));
+          .setText("감지된 미디어" + (grouped.isEmpty() ? "" : " " + grouped.size()));
       activeContent
           .findViewById(R.id.sheet_empty)
-          .setVisibility(candidates.isEmpty() ? View.VISIBLE : View.GONE);
+          .setVisibility(grouped.isEmpty() ? View.VISIBLE : View.GONE);
     }
-    loadPreviews(sorted, activeAdapter);
-    subtitle(sorted);
+    subtitle(shown);
   }
 
   public void show(List<MediaCandidate> input) {
     List<MediaCandidate> candidates = ordered(input);
+    shown = candidates;
+    var grouped = groups(candidates);
     if (dialog != null) dialog.dismiss();
     View content = activity.getLayoutInflater().inflate(R.layout.sheet_list, null);
     ((TextView) content.findViewById(R.id.sheet_title))
-        .setText("감지된 미디어" + (candidates.isEmpty() ? "" : " " + candidates.size()));
+        .setText("감지된 미디어" + (grouped.isEmpty() ? "" : " " + grouped.size()));
     RecyclerView list = content.findViewById(R.id.sheet_list);
     list.setLayoutManager(new LinearLayoutManager(activity));
-    MediaAdapter adapter = new MediaAdapter(candidates);
+    MediaAdapter adapter = new MediaAdapter(grouped);
     activeAdapter = adapter;
     activeContent = content;
     list.setAdapter(adapter);
@@ -130,8 +151,10 @@ public final class MediaSheetController {
 
   private void subtitle(List<MediaCandidate> candidates) {
     if (activeContent == null) return;
-    long downloadable = candidates.stream().filter(MediaSheetController::supported).count();
-    long protectedCount = candidates.size() - downloadable;
+    var grouped = groups(candidates);
+    long downloadable = grouped.stream().filter(g -> supported(g.primary())).count();
+    long protectedCount = grouped.size() - downloadable;
+    long merged = candidates.size() - grouped.size();
     String text;
     if (candidates.isEmpty()) text = "최고 원본 자동 선택";
     else if (downloadable == 0) {
@@ -141,11 +164,12 @@ public final class MediaSheetController {
       text = (anyVerified ? "암호화 전송만 감지됨" : "보호 방식 미확인 · 받을 수 있는 원본 없음") + " · 다운로드 미지원";
     } else if (protectedCount == 0) text = "최고 원본 자동 선택";
     else text = "다운로드 가능 " + downloadable + "개 · 암호화 전송 " + protectedCount + "개";
+    if (merged > 0) text += " · 같은 영상 주소 " + merged + "개 묶음";
     ((TextView) activeContent.findViewById(R.id.sheet_subtitle)).setText(text);
   }
 
   private void loadPreviews(List<MediaCandidate> candidates, MediaAdapter adapter) {
-    for (MediaCandidate item : candidates.subList(0, Math.min(6, candidates.size()))) {
+    for (MediaCandidate item : candidates.subList(0, Math.min(8, candidates.size()))) {
       if (item.getType() == MediaCandidate.MediaType.PROTECTED) {
         information.put(item.getUrl(), protectedReason(item));
         continue;
@@ -174,7 +198,9 @@ public final class MediaSheetController {
             information.put(item.getUrl(), info);
             activity.runOnUiThread(
                 () -> {
-                  if (!closed) adapter.notifyDataSetChanged();
+                  // The check may have shown this address to be the same media as another one.
+                  if (!closed && adapter == activeAdapter) regroup();
+                  else if (!closed) adapter.notifyDataSetChanged();
                 });
           });
     }
@@ -229,6 +255,9 @@ public final class MediaSheetController {
     if (dialog != null) dialog.dismiss();
     String info = information.getOrDefault(item.getUrl(), "");
     if (info.equals("정보 분석 중")) info = "";
+    CandidateAccess.Assessment checked = CandidateAccess.get(item.getUrl());
+    if (checked.state() == CandidateAccess.State.SERVER_REFUSED)
+      info += (info.isEmpty() ? "" : "\n") + access(checked) + " · 다운로드도 거부될 수 있습니다";
     UiSheets.action(
         activity,
         R.drawable.ic_download,
@@ -245,11 +274,60 @@ public final class MediaSheetController {
         null);
   }
 
+  /** What is known about this entry, in words: how it was found, playback, the server's answer. */
+  static String state(com.adownloader.app.media.CandidateGroups.Group group) {
+    MediaCandidate item = group.primary();
+    List<String> parts = new ArrayList<>();
+    parts.add(
+        switch (com.adownloader.app.media.CandidateEvidence.of(item)) {
+          case VERIFIED_RESPONSE -> "실제 응답 확인";
+          case PLAYER_REQUEST -> "브라우저 요청 확인";
+          case PAGE_HINT -> "페이지에서 발견";
+        });
+    parts.add(
+        "ELEMENT_PLAYING".equals(item.getMetadata().get("playbackState")) ? "재생 확인" : "재생 미확인");
+    String access = access(group.access());
+    if (!access.isEmpty()) parts.add(access);
+    long same =
+        group.related().stream()
+            .filter(
+                m ->
+                    m.relation()
+                        != com.adownloader.app.media.CandidateGroups.Relation.REFUSED_SEGMENT_HOST)
+            .count();
+    long refused = group.related().size() - same;
+    String line = String.join(" · ", parts);
+    if (same > 0) line += "\n같은 영상의 다른 주소 " + same + "개를 하나로 묶었습니다";
+    if (refused > 0)
+      line += "\n관련 주소 " + refused + "개: 서버가 거부해 같은 영상인지 비교하지 못했습니다";
+    return line;
+  }
+
+  static String access(CandidateAccess.Assessment a) {
+    return switch (a.state()) {
+      case READABLE -> "재생목록 확인됨";
+      case SERVER_REFUSED -> "서버가 접근 거부 (" + refusal(a.refusal()) + ")";
+      case DRM_PROTECTED -> "DRM 보호";
+      case UNSUPPORTED -> "지원하지 않는 형식";
+      case FAILED -> "확인 실패";
+      case UNCHECKED -> "";
+    };
+  }
+
+  static String refusal(String kind) {
+    return switch (kind) {
+      case "HTML_CHALLENGE" -> "보안 확인 페이지";
+      case "LOGIN_PAGE" -> "로그인 필요";
+      case "HTML_PAGE" -> "웹 페이지 응답";
+      default -> kind.startsWith("HTTP_") ? "HTTP " + kind.substring(5) : "거부";
+    };
+  }
+
   private final class MediaAdapter extends RecyclerView.Adapter<MediaHolder> {
-    private final List<MediaCandidate> items;
+    private final List<com.adownloader.app.media.CandidateGroups.Group> items;
     private final Set<String> expanded = new HashSet<>();
 
-    MediaAdapter(List<MediaCandidate> items) {
+    MediaAdapter(List<com.adownloader.app.media.CandidateGroups.Group> items) {
       this.items = new ArrayList<>(items);
     }
 
@@ -266,12 +344,19 @@ public final class MediaSheetController {
 
     @Override
     public void onBindViewHolder(MediaHolder holder, int position) {
-      MediaCandidate item = items.get(position);
+      var group = items.get(position);
+      MediaCandidate item = group.primary();
       holder.title.setText(name(item, position));
       holder.type.setText(type(item));
       holder.host.setText(Uri.parse(item.getUrl()).getHost());
-      holder.info.setText(information.getOrDefault(item.getUrl(), "최고 원본 자동 선택"));
-      holder.url.setText(item.getUrl());
+      holder.info.setText(
+          information.getOrDefault(item.getUrl(), "최고 원본 자동 선택") + "\n" + state(group));
+      StringBuilder urls = new StringBuilder(item.getUrl());
+      for (var m : group.related()) {
+        String a = access(m.access());
+        urls.append("\n").append(m.candidate().getUrl()).append(a.isEmpty() ? "" : " (" + a + ")");
+      }
+      holder.url.setText(urls);
       holder.url.setVisibility(expanded.contains(item.getUrl()) ? View.VISIBLE : View.GONE);
       holder.details.setOnClickListener(
           v -> {
