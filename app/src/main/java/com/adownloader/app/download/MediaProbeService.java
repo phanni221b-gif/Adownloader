@@ -230,7 +230,10 @@ public final class MediaProbeService implements AutoCloseable {
                       + source.pageScopeKey()
                       + "|"
                       + source.browserScopeKey()
-                      + "|"));
+                      + "|"
+                      // the same key get() builds: (no evidence) | playback path
+                      + "|"
+                      + (source.nativeHlsPlayer() ? "NATIVE_HLS" : "")));
     }
     if (found != null) {
       while (!found.future.isDone()) {

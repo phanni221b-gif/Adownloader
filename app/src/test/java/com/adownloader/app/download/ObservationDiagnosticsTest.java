@@ -5,7 +5,6 @@ import static org.junit.Assert.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
-import org.json.JSONObject;
 import org.junit.*;
 
 /** The new report fields say what the evidence supports and nothing more. */
@@ -96,7 +95,7 @@ public class ObservationDiagnosticsTest {
     assertEquals(1L, ((Number) o.get("backgroundMessages")).longValue());
     assertEquals(1L, ((Number) o.get("unattributedMessages")).longValue());
     assertEquals(0L, ((Number) o.get("captureStartMessages")).longValue());
-    assertFalse(new JSONObject(o).toString().contains("SECRET"));
+    assertFalse(String.valueOf(o).contains("SECRET"));
     Map<String, Object> planted = new LinkedHashMap<>();
     planted.put("observation", Map.of("extensionState", "https://x.test/?token=SECRET"));
     assertEquals("UNKNOWN", ((Map<String, Object>) FailureDiagnostics.sanitize(planted).get("observation")).get("extensionState"));

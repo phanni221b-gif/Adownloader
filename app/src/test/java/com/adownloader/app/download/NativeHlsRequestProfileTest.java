@@ -88,6 +88,20 @@ public class NativeHlsRequestProfileTest {
   }
 
   @Test
+  public void aPreviewedPlaylistIsReusedByTheTransferWithoutASecondRequest() throws Exception {
+    String url = base() + "once.m3u8";
+    MediaProbeResult preview =
+        MediaProbeService.shared().preview(url, com.adownloader.app.MediaCandidate.MediaType.HLS, Collections.emptyMap());
+    assertFalse(preview.tracks().isEmpty());
+    int afterPreview = referers.size();
+    try (HttpSource source = new HttpSource(url, Collections.emptyMap(), new TransferControl())) {
+      MediaProbeService.shared()
+          .forTransfer(source, url, com.adownloader.app.MediaCandidate.MediaType.HLS, Collections.emptyMap(), new TransferControl());
+    }
+    assertEquals("the transfer reuses the previewed playlist (one-time manifests)", afterPreview, referers.size());
+  }
+
+  @Test
   public void otherPlaybackPathsKeepThePageReferer() throws Exception {
     try (HttpSource source =
         new HttpSource(base() + "index.m3u8", Map.of(), new TransferControl())
