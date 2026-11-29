@@ -132,9 +132,9 @@ public class PlaybackDiagnosticsIntegrationTest {
                     .setData(Uri.parse("http://127.0.0.1:" + port + "/watch"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
     Map<String, Object> report = Map.of();
-    boolean ok = false, blocked = false, sampled = false;
+    boolean ok = false, blocked = false, sampled = false, progressed = false;
     long end = System.currentTimeMillis() + 90000;
-    while (System.currentTimeMillis() < end && !(ok && blocked && sampled)) {
+    while (System.currentTimeMillis() < end && !(ok && blocked && sampled && progressed)) {
       Thread.sleep(1000);
       report = session.report(null);
       Map<String, Object> net = (Map<String, Object>) report.get("playerNetwork");
@@ -149,6 +149,7 @@ public class PlaybackDiagnosticsIntegrationTest {
         Map<String, Object> el = (Map<String, Object>) e;
         if (((Number) el.get("samples")).intValue() >= 3 && ((Number) el.get("maxReadyState")).intValue() >= 1)
           sampled = true;
+        if (((Number) el.get("progressSeconds")).doubleValue() > 0) progressed = true;
       }
     }
     String json = Json.write(report);
