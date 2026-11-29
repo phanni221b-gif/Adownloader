@@ -85,6 +85,23 @@ public final class MediaExtensionManager implements AutoCloseable {
                       JSONObject json = (JSONObject) message;
                       if (json.optString("kind").startsWith("manifest-capture-"))
                         return GeckoResult.fromValue(bridge.capture(json));
+                      // The live playback diagnostic's poll from playback_diag_bg.js: ingest
+                      // its reduced batch and answer whether a session is active.
+                      if ("diag-poll".equals(json.optString("kind"))) {
+                        if (sender.environmentType
+                            != WebExtension.MessageSender.ENV_TYPE_EXTENSION) {
+                          android.util.Log.w(
+                              "PlaybackDiag", "poll rejected: env=" + sender.environmentType);
+                          return null;
+                        }
+                        // Replied as JSON text: GeckoView cannot convert a JSONObject reply
+                        // ("Invalid event data for callback") and the poll would never settle.
+                        return GeckoResult.fromValue(
+                            JsonMaps.toJson(
+                                    com.adownloader.app.playback.PlaybackDiagnostics.poll(
+                                        JsonMaps.toMap(json)))
+                                .toString());
+                      }
                       route(json);
                       return null;
                     }
