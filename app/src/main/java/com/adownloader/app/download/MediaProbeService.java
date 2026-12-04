@@ -17,6 +17,16 @@ public final class MediaProbeService implements AutoCloseable {
   private static final class Entry {
     final CompletableFuture<MediaProbeResult> future = new CompletableFuture<>();
     volatile MediaProbeResult result;
+    String url = "";
+  }
+
+  /**
+   * Drops the finished readings of these addresses so the next preview reads them again (a rescan
+   * or a page reload asks for current answers, not the ones from before). A reading still in
+   * progress is left to finish for whoever waits on it.
+   */
+  public synchronized void forget(Collection<String> urls) {
+    cache.values().removeIf(e -> urls.contains(e.url) && e.future.isDone());
   }
 
   private final LinkedHashMap<String, Entry> cache = new LinkedHashMap<>();
@@ -322,6 +332,7 @@ public final class MediaProbeService implements AutoCloseable {
           cache.remove(completed);
         }
         entry = new Entry();
+        entry.url = url;
         cache.put(key, entry);
         created = true;
       }

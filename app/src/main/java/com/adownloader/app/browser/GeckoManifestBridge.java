@@ -235,9 +235,36 @@ public final class GeckoManifestBridge implements MediaNetworkSession.Provider, 
     p.future.completeExceptionally(new DownloadError(DownloadError.Category.ACCESS_BLOCKED));
   }
 
+  /**
+   * Asks every frame of this session that has a bound port to report its media again as it is now
+   * (see content.js adownloaderRescan). The page, its scripts and its playback are not touched.
+   *
+   * @return the number of frames asked
+   */
+  public synchronized int rescan(GeckoSession session) {
+    if (closed || session == null) return 0;
+    int asked = 0;
+    for (WebExtension.Port port : new ArrayList<>(ports.values())) {
+      if (port.sender.session != session) continue;
+      try {
+        port.postMessage(new JSONObject().put("kind", "rescan"));
+        asked++;
+      } catch (Exception gone) {
+        ports.values().remove(port);
+      }
+    }
+    ObservationHealth.count("rescanRequests");
+    return asked;
+  }
+
   private synchronized void receive(JSONObject j, WebExtension.Port port, GeckoSession session) {
     if (closed) return;
     String kind = j.optString("kind");
+    if (kind.equals("rescan-done")) {
+      // Counted only when the frame's content script actually re-reported its media.
+      if (j.optBoolean("ran")) ObservationHealth.count("rescanReplies");
+      return;
+    }
     if (kind.equals("frame-bind")) {
       ObservationHealth.count("frameBindings");
       int tab = j.optInt("tabId", -1);

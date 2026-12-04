@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="media_sheet_status" type="id" />
+    <item name="media_rescan" type="id" />
+    <item name="media_reload" type="id" />
+</resources>

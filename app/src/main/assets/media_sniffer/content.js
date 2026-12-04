@@ -26,6 +26,11 @@
   const resourceTimer=resourceObserver?null:setInterval(scanPerformance,1500);
   const pageTimer=top?setInterval(()=>{if(location.href.split('#',1)[0]!==lastDocument)queueMeta();},1500):null;
   scanNode(document.documentElement);reportPage();scanPerformance();
+  // Asked by the app (the media list's rescan button, through manifest_transport.js in this frame):
+  // report this document's media again as it is now, without touching the page or its playback.
+  // Every address is re-sent (the app merges by address), resource timing is read from the start,
+  // and an element that is playing right now reports the address it plays.
+  globalThis.adownloaderRescan=()=>{sent.clear();lastPage='';scanNode(document.documentElement);reportPage();try{resources(performance.getEntriesByType('resource'));}catch(_){}let playing=0;(document.documentElement||document).querySelectorAll('video,audio').forEach(el=>{const source=el.currentSrc||el.src||'';if(el.currentTime>0&&!el.paused&&!el.ended&&source){playing++;browser.runtime.sendMessage({kind:'stream-signal',signal:'PLAYBACK_PROGRESS',videoElements:observedVideos,playingUrl:/^https?:/i.test(source)?source:''}).catch(()=>{});}});if(!playing)browser.runtime.sendMessage({kind:'stream-signal',signal:'RESCAN',videoElements:observedVideos}).catch(()=>{});return playing;};
   if(top){let count=0,last=performance.now();const probe=setInterval(()=>{const now=performance.now();stats.eventLoopMaxLagMs=Math.max(stats.eventLoopMaxLagMs,Math.max(0,now-last-100));last=now;if(++count>=30){clearInterval(probe);const nav=performance.getEntriesByType('navigation')[0];if(nav){stats.navDclMs=nav.domContentLoadedEventEnd;stats.navLoadMs=nav.loadEventEnd;}browser.runtime.sendMessage({kind:'performance',...stats}).catch(()=>{});}},100);window.addEventListener('pagehide',()=>clearInterval(probe),{once:true});}
   window.addEventListener('pagehide',()=>{if(observer)observer.disconnect();if(resourceObserver)resourceObserver.disconnect();if(resourceTimer)clearInterval(resourceTimer);if(pageTimer)clearInterval(pageTimer);},{once:true});
 })();

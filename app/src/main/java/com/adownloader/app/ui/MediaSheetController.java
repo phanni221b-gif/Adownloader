@@ -3,6 +3,7 @@ package com.adownloader.app.ui;
 import android.app.Activity;
 import android.net.Uri;
 import android.view.*;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.recyclerview.widget.*;
 import com.adownloader.app.*;
@@ -18,8 +19,45 @@ public final class MediaSheetController {
     void start(MediaCandidate candidate);
   }
 
+  /** The page the list belongs to. */
+  public interface Page {
+    /** The page's candidates now. */
+    List<MediaCandidate> candidates();
+
+    /** Asks the page's frames to report their media again; returns how many frames were asked. */
+    int rescan();
+
+    /** GeckoSession.reload() of the page, with the old page's candidates dropped. */
+    void reload();
+
+    boolean loading();
+
+    int progress();
+
+    /** Whether anything on the page was seen playing (any element, any address). */
+    boolean pagePlayed();
+  }
+
+  enum Search {
+    OPENED("목록 열기"),
+    RESCAN("재검색"),
+    RELOAD("새로고침");
+
+    final String label;
+
+    Search(String label) {
+      this.label = label;
+    }
+  }
+
   private final Activity activity;
   private final Downloader downloader;
+  private final Page page;
+  private long lastSearchAt;
+  private Search lastSearch = Search.OPENED;
+  private int lastFramesAsked = -1;
+  // A reload was asked from this list and the page has not finished loading since.
+  private boolean reloadRequested, reloadStarted;
   private final ExecutorService io = Executors.newFixedThreadPool(2);
   private final Map<String, String> information = new ConcurrentHashMap<>();
   private final Map<String, String> informationVersions = new ConcurrentHashMap<>();
@@ -28,9 +66,193 @@ public final class MediaSheetController {
   private MediaAdapter activeAdapter;
   private View activeContent;
 
-  public MediaSheetController(Activity activity, Downloader downloader) {
+  public MediaSheetController(Activity activity, Downloader downloader, Page page) {
     this.activity = activity;
     this.downloader = downloader;
+    this.page = page;
+  }
+
+  /**
+   * Re-check without touching the page: the page's frames report their media and playback again,
+   * and every listed address is read again instead of showing the earlier answer. Candidates are
+   * merged by address in the detector, so a rescan never adds a second entry for one address.
+   */
+  void rescan() {
+    if (closed) return;
+    // Earlier answers stay until the new reading replaces them, so entries already shown as one
+    // video are not split apart while they are read again.
+    forgetChecks(shown, false);
+    lastSearch = Search.RESCAN;
+    lastSearchAt = System.currentTimeMillis();
+    lastFramesAsked = page.rescan();
+    update(page.candidates());
+    status();
+  }
+
+  /** The page is loaded again by the browser engine; the list then shows only what it reports. */
+  void reload() {
+    if (closed) return;
+    forgetChecks(shown, true);
+    reloadRequested = true;
+    reloadStarted = false;
+    lastSearch = Search.RELOAD;
+    lastSearchAt = System.currentTimeMillis();
+    lastFramesAsked = -1;
+    page.reload();
+    update(page.candidates());
+    status();
+  }
+
+  private void forgetChecks(List<MediaCandidate> items, boolean answers) {
+    List<String> urls = new ArrayList<>();
+    for (MediaCandidate c : items) urls.add(c.getUrl());
+    information.keySet().removeAll(urls);
+    informationVersions.keySet().removeAll(urls);
+    if (answers) CandidateAccess.forget(urls);
+    MediaProbeService.shared().forget(urls);
+  }
+
+  /**
+   * The page started or finished loading. When a reload asked from this list finishes, the frames of
+   * the new document are asked once to report (not repeatedly), so what the reloaded page shows is
+   * listed; the search time is then the time of that reload.
+   */
+  public void pageLoading(boolean loading) {
+    if (closed || dialog == null || !dialog.isShowing()) return;
+    if (loading && reloadRequested) reloadStarted = true;
+    if (!loading && reloadRequested && reloadStarted) {
+      reloadRequested = reloadStarted = false;
+      lastSearch = Search.RELOAD;
+      lastSearchAt = System.currentTimeMillis();
+      lastFramesAsked = page.rescan();
+      update(page.candidates());
+    }
+    status();
+  }
+
+  /** Counts and states for the status line; pure so it can be tested. */
+  static String statusText(
+      List<com.adownloader.app.media.CandidateGroups.Group> grouped,
+      int addresses,
+      boolean pagePlayed,
+      boolean loading,
+      int progress,
+      boolean reloading,
+      Search search,
+      long searchAt,
+      int framesAsked) {
+    long played =
+        grouped.stream()
+            .filter(
+                g ->
+                    "ELEMENT_PLAYING".equals(g.primary().getMetadata().get("playbackState"))
+                        || g.related().stream()
+                            .anyMatch(
+                                m ->
+                                    "ELEMENT_PLAYING"
+                                        .equals(m.candidate().getMetadata().get("playbackState"))))
+            .count();
+    long verified = grouped.stream().filter(MediaSheetController::sourceVerified).count();
+    String playback =
+        played > 0
+            ? "재생 확인 (후보 주소와 일치)"
+            : pagePlayed ? "재생 감지 · 재생 주소가 후보와 일치하지 않음" : "재생 미확인";
+    String count = "후보 " + grouped.size() + "개";
+    if (addresses > grouped.size()) count += " (주소 " + addresses + "개)";
+    String load =
+        reloading
+            ? "새로고침 중" + (loading && progress < 100 ? " " + progress + "%" : "")
+            : loading && progress < 100 ? "페이지 로딩 중 " + progress + "%" : "페이지 로딩 완료";
+    String when =
+        searchAt <= 0
+            ? "검색 기록 없음"
+            : "마지막 검색 "
+                + new java.text.SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new Date(searchAt))
+                + " (" + search.label + ")";
+    if (search == Search.RESCAN && framesAsked == 0) when += " · 응답할 프레임 없음";
+    return count
+        + " · "
+        + playback
+        + " · 소스 검증 "
+        + verified
+        + "/"
+        + grouped.size()
+        + "\n"
+        + when
+        + " · "
+        + load;
+  }
+
+  /**
+   * The media source itself was confirmed: its playlist was read and parsed, or the browser received
+   * it as a successful media response. A page hint or an unread address is not.
+   */
+  static boolean sourceVerified(com.adownloader.app.media.CandidateGroups.Group g) {
+    var state = g.access().state();
+    return state == CandidateAccess.State.READABLE
+        || state == CandidateAccess.State.DRM_PROTECTED
+        || com.adownloader.app.media.CandidateEvidence.of(g.primary())
+            == com.adownloader.app.media.CandidateEvidence.VERIFIED_RESPONSE;
+  }
+
+  /** Loading progress changed. */
+  public void refreshStatus() {
+    if (!closed && dialog != null && dialog.isShowing()) status();
+  }
+
+  private void status() {
+    if (closed || activeContent == null) return;
+    TextView view = activeContent.findViewById(R.id.media_sheet_status);
+    if (view == null) return;
+    view.setText(
+        statusText(
+            groups(shown),
+            shown.size(),
+            page.pagePlayed(),
+            page.loading(),
+            page.progress(),
+            reloadRequested,
+            lastSearch,
+            lastSearchAt,
+            lastFramesAsked));
+  }
+
+  /** The status line and the rescan / reload buttons, placed under the subtitle. */
+  private void addControls(View content) {
+    LinearLayout root = (LinearLayout) content;
+    int at = root.indexOfChild(content.findViewById(R.id.sheet_subtitle)) + 1;
+    float dp = activity.getResources().getDisplayMetrics().density;
+    TextView status = new TextView(activity);
+    status.setId(R.id.media_sheet_status);
+    status.setTextAppearance(R.style.UiBody);
+    LinearLayout.LayoutParams statusParams =
+        new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    statusParams.setMargins(Math.round(24 * dp), 0, Math.round(24 * dp), Math.round(8 * dp));
+    root.addView(status, at, statusParams);
+    LinearLayout row = new LinearLayout(activity);
+    row.setOrientation(LinearLayout.HORIZONTAL);
+    LinearLayout.LayoutParams rowParams =
+        new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    rowParams.setMargins(Math.round(20 * dp), 0, Math.round(20 * dp), Math.round(8 * dp));
+    root.addView(row, at + 1, rowParams);
+    row.addView(button(R.id.media_rescan, "영상 후보 재검색", v -> rescan()), weight(dp));
+    row.addView(button(R.id.media_reload, "페이지 새로고침", v -> reload()), weight(dp));
+  }
+
+  private static LinearLayout.LayoutParams weight(float dp) {
+    LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, Math.round(48 * dp), 1);
+    p.setMargins(Math.round(4 * dp), 0, Math.round(4 * dp), 0);
+    return p;
+  }
+
+  private View button(int id, String text, View.OnClickListener click) {
+    var button =
+        new com.google.android.material.button.MaterialButton(
+            activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
+    button.setId(id);
+    button.setText(text);
+    button.setOnClickListener(click);
+    return button;
   }
 
   /** Downloadable candidates first, protected (undownloadable) last; stable otherwise. */
@@ -119,6 +341,7 @@ public final class MediaSheetController {
           .setVisibility(grouped.isEmpty() ? View.VISIBLE : View.GONE);
     }
     subtitle(shown);
+    status();
   }
 
   public void show(List<MediaCandidate> input) {
@@ -135,18 +358,24 @@ public final class MediaSheetController {
     activeAdapter = adapter;
     activeContent = content;
     list.setAdapter(adapter);
-    if (candidates.isEmpty()) {
-      View empty = content.findViewById(R.id.sheet_empty);
-      empty.setVisibility(View.VISIBLE);
-      ((TextView) empty.findViewById(R.id.empty_title)).setText("아직 감지된 미디어가 없습니다.");
-      ((TextView) empty.findViewById(R.id.empty_message)).setText("페이지에서 영상을 재생하면 자동으로 감지합니다.");
-      ((android.widget.ImageView) empty.findViewById(R.id.empty_icon))
-          .setImageResource(R.drawable.ic_media);
-    }
+    // Set even when the list starts filled: a reload empties it until the new page reports.
+    View empty = content.findViewById(R.id.sheet_empty);
+    empty.setVisibility(candidates.isEmpty() ? View.VISIBLE : View.GONE);
+    ((TextView) empty.findViewById(R.id.empty_title)).setText("아직 감지된 미디어가 없습니다.");
+    ((TextView) empty.findViewById(R.id.empty_message))
+        .setText("페이지에서 영상을 재생하면 자동으로 감지합니다. 재검색이나 새로고침으로 다시 찾을 수 있습니다.");
+    ((android.widget.ImageView) empty.findViewById(R.id.empty_icon))
+        .setImageResource(R.drawable.ic_media);
+    addControls(content);
+    if (!page.loading()) reloadRequested = reloadStarted = false;
+    lastSearch = Search.OPENED;
+    lastSearchAt = System.currentTimeMillis();
+    lastFramesAsked = -1;
     dialog = UiSheets.show(activity, content, true);
     content.findViewById(R.id.sheet_close).setOnClickListener(v -> dialog.dismiss());
     loadPreviews(candidates, adapter);
     subtitle(candidates);
+    status();
   }
 
   private void subtitle(List<MediaCandidate> candidates) {

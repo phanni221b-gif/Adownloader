@@ -98,6 +98,11 @@ public final class CandidateAccess {
     BY_URL.clear();
   }
 
+  /** Forgets what was learned about these addresses; they show as unchecked until read again. */
+  public static synchronized void forget(Collection<String> urls) {
+    BY_URL.keySet().removeAll(urls);
+  }
+
   /** Test hook: record an outcome without a network read. */
   static void record(String url, Assessment a) {
     put(url, a);

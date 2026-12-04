@@ -144,6 +144,15 @@ public final class MediaDetector {
     this.listener = listener;
   }
 
+  /**
+   * The page is being loaded again: drop its candidates and its page-level playback summary, which
+   * would otherwise report the old document's playback for the reloaded one.
+   */
+  public synchronized void reloaded() {
+    detectionDiagnostics = null;
+    reset();
+  }
+
   public synchronized void reset() {
     resourceHeaders.clear();
     resourcePages.clear();

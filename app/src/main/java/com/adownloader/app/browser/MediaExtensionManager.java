@@ -135,6 +135,11 @@ public final class MediaExtensionManager implements AutoCloseable {
             });
   }
 
+  /** Asks the frames of this session to report their media again; see GeckoManifestBridge. */
+  public int rescan(org.mozilla.geckoview.GeckoSession session) {
+    return closed ? 0 : bridge.rescan(session);
+  }
+
   private void sessionChanged(org.mozilla.geckoview.GeckoSession session, boolean opened) {
     if (installed == null) return;
     if (!opened) {
