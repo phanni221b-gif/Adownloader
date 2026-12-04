@@ -40,7 +40,10 @@ public final class ObservationHealth {
           "sessionPortsBound",
           "unattributedMessages",
           "playbackReports",
-          "elementPlayingReports");
+          "elementPlayingReports",
+          "rescanRequests",
+          "rescanReplies",
+          "pageReloads");
 
   /**
    * One word for what the counts above add up to, so a report says which of these happened:

@@ -9,7 +9,7 @@ function fixture(top=true){
  const browser={runtime:{sendMessage(m){sent.push(m);return Promise.resolve({tabId:1});},sendNativeMessage(){return Promise.resolve();}}};
  const context=vm.createContext({document,window,location,browser,URL,WeakMap,WeakSet,Set,Map,Promise,performance:{now:()=>0,getEntriesByType:()=>[]},MutationObserver:class{constructor(fn){mutation=fn;}observe(){}disconnect(){}},PerformanceObserver:class{constructor(fn){resources=fn;}observe(){}disconnect(){}},setInterval:fn=>(intervals.push(fn),intervals.length),clearInterval:()=>{}});
  vm.runInContext(fs.readFileSync('app/src/main/assets/media_sniffer/content.js','utf8'),context);
- return{sent,selectors,state,location,element,mutate:records=>mutation(records),resources:e=>resources({getEntries:()=>e}),intervals,root};
+ return{context,sent,selectors,state,location,element,mutate:records=>mutation(records),resources:e=>resources({getEntries:()=>e}),intervals,root};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
@@ -21,5 +21,16 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  const video=f.element('video','blob:https://example.test/private');f.mutate([{type:'childList',addedNodes:[video]}]);assert(f.sent.some(x=>x.signal==='MSE_PLAYBACK_DETECTED'));assert(!f.sent.some(x=>x.kind==='candidate'&&x.url.startsWith('blob:')));assert(!f.sent.some(x=>x.signal==='PLAYBACK_PROGRESS'));video.currentTime=1;video.paused=false;video.fire('timeupdate');video.fire('timeupdate');assert.equal(f.sent.filter(x=>x.signal==='PLAYBACK_PROGRESS').length,1,'Playback evidence requires actual time progress and is emitted once per source');
  f.state.children=[f.element('video','https://cdn.test/real.mp4')];f.location.href='https://example.test/new-post';f.selectors.set('meta[property="og:title"]',{content:'Late new post'});await metadata();assert(f.sent.some(x=>x.kind==='candidate'&&x.pageUrl.endsWith('/new-post')&&x.pageTitle==='Late new post'));assert.equal(f.state.fullQueries,2,'One document rescan is allowed for a new SPA page');
  const sub=fixture(false);sub.selectors.set('meta[property="og:title"]',{content:'Frame advertisement title'});sub.mutate([{type:'childList',addedNodes:[sub.element('video','https://cdn.test/frame.mp4')]}]);await flush();assert(!sub.sent.some(x=>x.kind==='page-meta'));assert.equal(sub.sent.find(x=>x.kind==='candidate').pageTitle,'');
- console.log('Content metadata priority, late title, incremental DOM/resources, SPA and iframe isolation: PASS');
+ {const r=fixture();const live=r.element('video','https://cdn.test/live.m3u8'),idle=r.element('video','https://cdn.test/idle.mp4');live.currentTime=5;live.paused=false;r.state.children=[live,idle];r.mutate([{type:'childList',addedNodes:[live,idle]}]);await flush();
+ assert.equal(typeof r.context.adownloaderRescan,'function','the app can ask this frame to report again');
+ const count=(kind,pred=()=>true)=>r.sent.filter(x=>x.kind===kind&&pred(x)).length;
+ const c0=count('candidate'),p0=count('stream-signal',x=>x.signal==='PLAYBACK_PROGRESS');
+ assert.equal(r.context.adownloaderRescan(),1,'one element is playing');await flush();
+ assert.equal(count('candidate')-c0,2,'each address is reported once per rescan, never twice');
+ assert.equal(count('stream-signal',x=>x.signal==='PLAYBACK_PROGRESS'&&x.playingUrl==='https://cdn.test/live.m3u8')-p0,1,'the playing element reports the address it plays');
+ assert(!r.sent.some(x=>x.signal==='PLAYBACK_PROGRESS'&&x.playingUrl==='https://cdn.test/idle.mp4'),'a paused element is not reported as playing');
+ assert.equal(live.paused,false,'the rescan does not touch playback');
+ r.context.adownloaderRescan();await flush();assert.equal(count('candidate')-c0,4,'a second rescan again sends each address once');
+ live.paused=true;const s0=count('stream-signal',x=>x.signal==='RESCAN');assert.equal(r.context.adownloaderRescan(),0);await flush();assert.equal(count('stream-signal',x=>x.signal==='RESCAN')-s0,1,'with nothing playing the page summary is still refreshed');}
+ console.log('Content metadata priority, late title, incremental DOM/resources, SPA and iframe isolation, app rescan: PASS');
 })().catch(error=>{console.error(error);process.exitCode=1;});

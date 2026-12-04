@@ -22,6 +22,8 @@ public final class BrowserSessionManager {
 
     default void onPageFinished(String url, String title) {}
 
+    default void onPageLoading(boolean loading) {}
+
     default void onTabSelected(MediaDetector detector, String url) {}
 
     default void onContextLink(String url) {}
@@ -38,6 +40,9 @@ public final class BrowserSessionManager {
     private boolean back, forward;
     private MediaSession playback;
     private int progress = 100;
+    // A reload the app asked for: candidates of the document being replaced are dropped once more
+    // when the new document starts, so a late message from the old one cannot survive the reload.
+    private boolean reloadPending, loading;
     public android.graphics.Bitmap preview;
     private long previewGeneration;
 
@@ -202,11 +207,19 @@ public final class BrowserSessionManager {
           @Override
           public void onPageStart(GeckoSession source, String uri) {
             tab.policy.started(uri);
+            tab.loading = true;
+            if (tab.reloadPending) {
+              tab.reloadPending = false;
+              tab.detector.reloaded();
+            }
+            if (active == tab && listener != null) listener.onPageLoading(true);
           }
 
           @Override
           public void onPageStop(GeckoSession source, boolean success) {
             tab.policy.stopped();
+            tab.loading = false;
+            if (active == tab && listener != null) listener.onPageLoading(false);
             if (success && listener != null) listener.onPageFinished(tab.url, tab.title);
           }
 
@@ -371,11 +384,27 @@ public final class BrowserSessionManager {
     }
   }
 
+  /**
+   * Reloads the page with GeckoSession.reload(). The media found on the document being replaced is
+   * dropped first (and again when the new document starts), so the list shows only what the
+   * reloaded page reports. Nothing is downloaded and the reload is never repeated by itself.
+   */
   public void reload() {
     if (active != null) {
+      com.adownloader.app.download.ObservationHealth.count("pageReloads");
+      active.reloadPending = true;
+      active.detector.reloaded();
       active.policy.beginUserNavigation(active.url);
       active.session.reload();
     }
+  }
+
+  public boolean isLoading() {
+    return active != null && active.loading;
+  }
+
+  public int progress() {
+    return active == null ? 100 : active.progress;
   }
 
   public void goBack() {

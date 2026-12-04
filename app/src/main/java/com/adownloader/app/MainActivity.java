@@ -248,7 +248,42 @@ public final class MainActivity extends AppCompatActivity
     progress.setVisibility(pageProgress >= 100 ? View.INVISIBLE : View.VISIBLE);
     records = new RecordsController(this);
     settings = new SettingsController(this);
-    mediaSheet = new MediaSheetController(this, this::startDownload);
+    mediaSheet =
+        new MediaSheetController(
+            this,
+            this::startDownload,
+            new MediaSheetController.Page() {
+              @Override
+              public java.util.List<MediaCandidate> candidates() {
+                return detector == null ? java.util.List.of() : detector.snapshot();
+              }
+
+              @Override
+              public int rescan() {
+                return mediaExtension == null ? 0 : mediaExtension.rescan(browser.getSession());
+              }
+
+              @Override
+              public void reload() {
+                browser.reload();
+              }
+
+              @Override
+              public boolean loading() {
+                return browser.isLoading();
+              }
+
+              @Override
+              public int progress() {
+                return browser.progress();
+              }
+
+              @Override
+              public boolean pagePlayed() {
+                var metrics = detector == null ? null : detector.detectionDiagnostics;
+                return metrics != null && metrics.optInt("playbackObserved") > 0;
+              }
+            });
     BottomNavigationView navigation = findViewById(R.id.main_navigation);
     navigation.setOnItemSelectedListener(
         item -> {
@@ -495,6 +530,15 @@ public final class MainActivity extends AppCompatActivity
         () -> {
           progress.setProgressCompat(value, true);
           progress.setVisibility(value >= 100 ? View.INVISIBLE : View.VISIBLE);
+          if (mediaSheet != null) mediaSheet.refreshStatus();
+        });
+  }
+
+  @Override
+  public void onPageLoading(boolean loading) {
+    runOnUiThread(
+        () -> {
+          if (mediaSheet != null && !isDestroyed()) mediaSheet.pageLoading(loading);
         });
   }
 
