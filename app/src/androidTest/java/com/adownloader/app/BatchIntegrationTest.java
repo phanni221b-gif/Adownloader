@@ -151,9 +151,8 @@ public class BatchIntegrationTest {
   }
 
   /**
-   * Holds the download of video 1 until video 3 (item number 4) has completed, so completion order
-   * really differs from the numbers. Requests made while page 1 is still being resolved (the
-   * browser's own preload, before item 1 is linked to a download job) are answered at once.
+   * Holds every request for video 1 (at most 40 s) until video 3 (item number 4) has finished, so
+   * completion order really differs from the numbers.
    */
   private void holdFirstClip() throws InterruptedException {
     TaskManager tasks = TaskManager.get(context);
@@ -165,7 +164,8 @@ public class BatchIntegrationTest {
         if (i.number == 1) first = i;
         if (i.number == 4) third = i;
       }
-      if (first == null || first.job <= 0) return;
+      // Every request for video 1 waits (the download can start before the item records its job).
+      if (first == null) return;
       if (third != null && !TaskManager.WAITING.equals(third.state) && !TaskManager.CHECKING.equals(third.state)
           && !TaskManager.I_QUEUED.equals(third.state) && !TaskManager.DOWNLOADING.equals(third.state)) return;
       Thread.sleep(200);
@@ -331,9 +331,11 @@ public class BatchIntegrationTest {
     assertTrue(secret.getString("page").endsWith("/page/1.html"));
     assertTrue(secret.getString("media").endsWith("/clip/1.mp4"));
     DownloadJobStore jobs = DownloadJobs.get(context).store;
+    long firstDone = jobs.get(byNumber.get(1).job).updated, thirdDone = jobs.get(byNumber.get(4).job).updated;
+    Log.i(TAG, "multi-page completion video1=" + firstDone + " video3=" + thirdDone + " requests=" + requests);
     assertTrue(
-        "video 1 completed after video 3 (completion order differs from the numbers)",
-        jobs.get(byNumber.get(1).job).updated > jobs.get(byNumber.get(4).job).updated);
+        "video 1 completed after video 3 (completion order differs from the numbers): " + firstDone + " vs " + thirdDone,
+        firstDone > thirdDone);
     TaskStore.Task waiting = tasks.store.task(id);
     assertNull("no merge with a gap before the user decides", child(tasks, id));
     assertEquals(TaskManager.NEEDS_DECISION, waiting.state);
