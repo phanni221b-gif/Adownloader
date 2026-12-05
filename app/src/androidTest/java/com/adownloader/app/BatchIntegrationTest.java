@@ -38,7 +38,7 @@ public class BatchIntegrationTest {
   private ExecutorService network;
   private MainActivity activity;
   private int port;
-  private volatile long slowClipMs, firstClipDelayMs;
+  private volatile long slowClipMs, holdFirstUntilThirdBatch = -1;
   private final List<String> requests = Collections.synchronizedList(new ArrayList<>());
 
   @Before
@@ -118,7 +118,7 @@ public class BatchIntegrationTest {
         body = "forbidden".getBytes(StandardCharsets.UTF_8);
       } else if (path.matches("/clip/[0-9]+\\.mp4")) {
         int n = Integer.parseInt(path.replaceAll("\\D", ""));
-        if (n == 1 && firstClipDelayMs > 0) Thread.sleep(firstClipDelayMs);
+        if (n == 1 && holdFirstUntilThirdBatch > 0) holdFirstClip();
         if (slowClipMs > 0) Thread.sleep(slowClipMs);
         type = "video/mp4";
         try (InputStream asset = app.getContext().getAssets().open("fixtures/merge/c" + (n % 10) + ".mp4")) {
@@ -146,6 +146,28 @@ public class BatchIntegrationTest {
       if (body.length > 0) out.write(body, start, end - start + 1);
       out.flush();
     } catch (Exception ignored) {
+    }
+  }
+
+  /**
+   * Holds the download of video 1 until video 3 (item number 4) has completed, so completion order
+   * really differs from the numbers. Requests made while page 1 is still being resolved (the
+   * browser's own preload, before item 1 is linked to a download job) are answered at once.
+   */
+  private void holdFirstClip() throws InterruptedException {
+    TaskManager tasks = TaskManager.get(context);
+    long batch = holdFirstUntilThirdBatch;
+    long until = System.currentTimeMillis() + 40_000; // below the downloader's 45 s read timeout
+    while (System.currentTimeMillis() < until) {
+      TaskStore.Item first = null, third = null;
+      for (TaskStore.Item i : tasks.store.items(batch)) {
+        if (i.number == 1) first = i;
+        if (i.number == 4) third = i;
+      }
+      if (first == null || first.job <= 0) return;
+      if (third != null && !TaskManager.WAITING.equals(third.state) && !TaskManager.CHECKING.equals(third.state)
+          && !TaskManager.I_QUEUED.equals(third.state) && !TaskManager.DOWNLOADING.equals(third.state)) return;
+      Thread.sleep(200);
     }
   }
 
@@ -239,8 +261,12 @@ public class BatchIntegrationTest {
       assertTrue("individual file kept (save both)", MergeFixtures.exists(Uri.parse(i.uri)));
     }
     assertEquals("descending number order", List.of(2, 1, 0), numbers);
+    List<Integer> parts = new ArrayList<>();
+    for (TaskStore.Item i : items) parts.add(colours(Uri.parse(i.uri), 1).get(0));
     TaskStore.Task merge = child(tasks, id);
     assertNotNull(merge);
+    Log.i(TAG, "single-page parts=" + parts + " merge settings=" + merge.settings + " report=" + merge.report);
+    assertEquals("each downloaded part is its own video", List.of(2, 1, 0), parts);
     assertEquals(TaskManager.COMPLETED, merge.state);
     assertEquals("merge follows the chosen order", List.of(2, 1, 0), colours(Uri.parse(merge.settings.getString("output")), 3));
     // The batch's member jobs are listed in the batch, not as single downloads.
@@ -270,7 +296,6 @@ public class BatchIntegrationTest {
    */
   @Test
   public void multiPageBatchClassifiesRefusalsAndMergesByNumberNotCompletionOrder() throws Exception {
-    firstClipDelayMs = 6_000;
     launch("/page/9.html");
     TaskManager tasks = TaskManager.get(context);
     assertTrue(tasks.waitReady(30_000));
@@ -288,6 +313,7 @@ public class BatchIntegrationTest {
     }));
     assertTrue(created.await(30, TimeUnit.SECONDS));
     long id = result[0];
+    holdFirstUntilThirdBatch = id;
     assertEquals("duplicate page registered once", 1, result[2]);
     assertEquals(6, result[1]);
     waitFor("pages resolved and downloaded", 240_000, () -> TaskManager.NEEDS_DECISION.equals(tasks.store.task(id).state));

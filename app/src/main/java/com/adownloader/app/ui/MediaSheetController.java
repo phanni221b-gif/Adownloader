@@ -238,15 +238,11 @@ public final class MediaSheetController {
         new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     rowParams.setMargins(Math.round(20 * dp), 0, Math.round(20 * dp), Math.round(8 * dp));
     root.addView(row, at + 1, rowParams);
-    row.addView(button(R.id.media_rescan, "영상 후보 재검색", v -> rescan()), weight(dp));
-    row.addView(button(R.id.media_reload, "페이지 새로고침", v -> reload()), weight(dp));
+    // One row: a second row would push the list's download buttons off small screens.
+    row.addView(button(R.id.media_rescan, "재검색", "영상 후보 재검색", v -> rescan(), dp), weight(dp));
+    row.addView(button(R.id.media_reload, "새로고침", "페이지 새로고침", v -> reload(), dp), weight(dp));
     // Single download stays on each entry; this takes several entries as one batch.
-    LinearLayout batchRow = new LinearLayout(activity);
-    LinearLayout.LayoutParams batchParams =
-        new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    batchParams.setMargins(Math.round(20 * dp), 0, Math.round(20 * dp), Math.round(8 * dp));
-    root.addView(batchRow, at + 2, batchParams);
-    batchRow.addView(button(R.id.media_batch, "일괄 다운로드", v -> batch()), weight(dp));
+    row.addView(button(R.id.media_batch, "일괄 다운로드", "일괄 다운로드", v -> batch(), dp), weight(dp));
   }
 
   /** The downloadable entries of the list, in its order, as a batch. */
@@ -286,12 +282,18 @@ public final class MediaSheetController {
     return p;
   }
 
-  private View button(int id, String text, View.OnClickListener click) {
+  private View button(int id, String text, String description, View.OnClickListener click, float dp) {
     var button =
         new com.google.android.material.button.MaterialButton(
             activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
     button.setId(id);
     button.setText(text);
+    button.setContentDescription(description);
+    button.setMaxLines(1);
+    int pad = Math.round(4 * dp);
+    button.setPadding(pad, button.getPaddingTop(), pad, button.getPaddingBottom());
+    androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+        button, 10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
     button.setOnClickListener(click);
     return button;
   }

@@ -120,7 +120,10 @@ public class MergeIntegrationTest {
       assertEquals(MergePlanner.Method.STREAM_COPY, result.method);
       assertEquals(count, engine.report.getJSONObject("verification").getInt("clipsFound"));
       assertEquals(count * 2_000L, result.durationMs, 300 + count * 40L);
-      assertEquals("clip order for " + count, expected, coloursAt(result.output, midpoints(count, 2_000_000)));
+      // Each clip lasts its longer track (AAC ends a few ms after the video), so sample at the real
+      // clip length: a fixed 2 s step drifts into the next clip after ~190 clips.
+      long clipUs = result.durationMs * 1000 / count;
+      assertEquals("clip order for " + count, expected, coloursAt(result.output, midpoints(count, clipUs)));
       assertTrue(engine.report.getJSONObject("verification").getLong("maxClipStartAvSkewMs") <= 100);
       context.getContentResolver().delete(result.output, null, null);
     }
