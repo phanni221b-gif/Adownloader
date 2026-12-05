@@ -117,7 +117,8 @@ public class BatchIntegrationTest {
         type = "text/plain";
         body = "forbidden".getBytes(StandardCharsets.UTF_8);
       } else if (path.matches("/clip/[0-9]+\\.mp4")) {
-        int n = Integer.parseInt(path.replaceAll("\\D", ""));
+        // "/clip/12.mp4" → 12 (not "124": the 4 of "mp4" is a digit too).
+        int n = Integer.parseInt(path.substring("/clip/".length(), path.length() - ".mp4".length()));
         if (n == 1 && holdFirstUntilThirdBatch > 0) holdFirstClip();
         if (slowClipMs > 0) Thread.sleep(slowClipMs);
         type = "video/mp4";
