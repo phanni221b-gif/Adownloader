@@ -19,7 +19,8 @@ public final class TaskDiagnostics {
     JSONObject o = new JSONObject();
     try {
       int total = 0, done = 0, failed = 0, blocked = 0, noMedia = 0, excluded = 0, active = 0;
-      JSONArray failedNumbers = new JSONArray(), blockedNumbers = new JSONArray(), errors = new JSONArray();
+      JSONArray failedNumbers = new JSONArray(), blockedNumbers = new JSONArray(), excludedNumbers = new JSONArray(),
+          errors = new JSONArray();
       for (TaskStore.Item i : items) {
         total++;
         switch (i.state) {
@@ -36,6 +37,19 @@ public final class TaskDiagnostics {
             break;
           case TaskManager.EXCLUDED:
             excluded++;
+            excludedNumbers.put(i.number);
+            // "Merge without the failed items" keeps the original failure as "<STATE>:<code>": the
+            // diagnostic still names those numbers under their category.
+            String before = i.error.contains(":") ? i.error.substring(0, i.error.indexOf(':')) : i.error;
+            if (TaskManager.BLOCKED.equals(before)) {
+              blocked++;
+              blockedNumbers.put(i.number);
+            } else if (TaskManager.NO_MEDIA.equals(before)
+                || TaskManager.I_FAILED.equals(before)
+                || TaskManager.I_CANCELED.equals(before)) {
+              failed++;
+              failedNumbers.put(i.number);
+            }
             break;
           case TaskManager.I_FAILED:
           case TaskManager.I_CANCELED:
@@ -61,6 +75,7 @@ public final class TaskDiagnostics {
           .put("activeItems", active)
           .put("failedNumbers", failedNumbers)
           .put("blockedNumbers", blockedNumbers)
+          .put("excludedNumbers", excludedNumbers)
           .put("itemErrors", errors)
           .put("storageError", hasStorage(errors))
           .put("elapsedMs", Math.max(0, task.updated - task.created));

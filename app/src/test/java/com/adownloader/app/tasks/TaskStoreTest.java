@@ -111,4 +111,22 @@ public class TaskStoreTest {
     assertFalse(text.contains("page1.html"));
     assertTrue(b > 0);
   }
+
+  @Test
+  public void excludedItemsKeepTheirFailureCategoryInDiagnostics() throws Exception {
+    long batch = store.create(TaskStore.Kind.BATCH, "b", TaskManager.COMPLETED, new JSONObject().put("save", "BOTH"));
+    long a = store.addItem(batch, 0, 1, "1", "", "", "", null, "", TaskManager.DONE);
+    long b = store.addItem(batch, 1, 3, "3", "", "", "", null, "", TaskManager.EXCLUDED);
+    store.item(b, TaskManager.EXCLUDED, "BLOCKED:PAGE_BLOCKED_HTTP_403", -1, -1, -2);
+    long c = store.addItem(batch, 2, 6, "6", "", "", "", null, "", TaskManager.EXCLUDED);
+    store.item(c, TaskManager.EXCLUDED, "NO_MEDIA:NO_MEDIA_FOUND", -1, -1, -2);
+    long d = store.addItem(batch, 3, 7, "7", "", "", "", null, "", TaskManager.EXCLUDED);
+    store.item(d, TaskManager.EXCLUDED, "DUPLICATE_MEDIA", -1, -1, -2);
+    JSONObject report = TaskDiagnostics.batch(store.task(batch), store.items(batch));
+    assertEquals("[3]", report.getJSONArray("blockedNumbers").toString());
+    assertEquals("[6]", report.getJSONArray("failedNumbers").toString());
+    assertEquals("[3,6,7]", report.getJSONArray("excludedNumbers").toString());
+    assertEquals(3, report.getInt("excludedItems"));
+    assertTrue(a > 0);
+  }
 }
