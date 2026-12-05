@@ -31,6 +31,11 @@ public final class JobSecrets {
   }
 
   public byte[] seal(long job, String text) throws Exception {
+    return seal(Long.toString(job), text);
+  }
+
+  /** The same envelope bound to another record kind, for example "task-item:7". */
+  public byte[] seal(String aad, String text) throws Exception {
     byte[] plain = text.getBytes(StandardCharsets.UTF_8);
     if (plain.length > 8 * 1024 * 1024) throw new GeneralSecurityException("CONTEXT_TOO_LARGE");
     ByteArrayOutputStream compressed = new ByteArrayOutputStream();
@@ -39,7 +44,7 @@ public final class JobSecrets {
     }
     Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
     cipher.init(Cipher.ENCRYPT_MODE, key());
-    cipher.updateAAD(Long.toString(job).getBytes(StandardCharsets.UTF_8));
+    cipher.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
     byte[] encrypted = cipher.doFinal(compressed.toByteArray()), iv = cipher.getIV();
     return ByteBuffer.allocate(2 + iv.length + encrypted.length)
         .put((byte) 1)
@@ -50,12 +55,16 @@ public final class JobSecrets {
   }
 
   public String open(long job, byte[] bytes) throws Exception {
+    return open(Long.toString(job), bytes);
+  }
+
+  public String open(String aad, byte[] bytes) throws Exception {
     if (bytes == null || bytes.length < 30 || bytes[0] != 1 || bytes[1] != 12)
       throw new GeneralSecurityException("CONTEXT_INVALID");
     byte[] iv = java.util.Arrays.copyOfRange(bytes, 2, 14);
     Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
     cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, iv));
-    cipher.updateAAD(Long.toString(job).getBytes(StandardCharsets.UTF_8));
+    cipher.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
     byte[] compressed = cipher.doFinal(bytes, 14, bytes.length - 14);
     ByteArrayOutputStream plain = new ByteArrayOutputStream();
     try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(compressed))) {

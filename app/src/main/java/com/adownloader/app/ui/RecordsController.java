@@ -39,8 +39,13 @@ public final class RecordsController {
       };
   private final DownloadAdapter downloadAdapter = new DownloadAdapter();
   private final LibraryAdapter libraryAdapter = new LibraryAdapter();
+  private final TaskCards taskCards;
   private List<JSONObject> all = new ArrayList<>();
   private List<JSONObject> ownedVideos = new ArrayList<>();
+  private List<com.adownloader.app.tasks.TaskStore.Task> allTasks = new ArrayList<>();
+  // My Videos multi-select: selected video URIs (in tap order is not needed; display order is used).
+  private final LinkedHashSet<String> selectedVideos = new LinkedHashSet<>();
+  private boolean selecting;
   private volatile boolean disposed;
   private boolean loading, pendingRefresh;
   private final ConcurrentMap<String, CancellationSignal> thumbnailRequests =
@@ -49,6 +54,7 @@ public final class RecordsController {
 
   public RecordsController(Activity activity) {
     this.activity = activity;
+    taskCards = new TaskCards(activity);
     downloads = activity.findViewById(R.id.download_list);
     library = activity.findViewById(R.id.library_list);
     downloadEmpty = activity.findViewById(R.id.download_empty);
@@ -64,13 +70,18 @@ public final class RecordsController {
             view -> {
               androidx.appcompat.widget.PopupMenu menu =
                   new androidx.appcompat.widget.PopupMenu(activity, view);
-              menu.getMenu().add(0, 1, 0, "완료 기록 지우기");
-              menu.getMenu().add(0, 2, 1, "실패·취소 기록 정리");
-              menu.getMenu().add(0, 3, 2, "최근 실패 보고서 다운로드");
+              menu.getMenu().add(0, 4, 0, "여러 페이지 일괄 다운로드");
+              menu.getMenu().add(0, 1, 1, "완료 기록 지우기");
+              menu.getMenu().add(0, 2, 2, "실패·취소 기록 정리");
+              menu.getMenu().add(0, 3, 3, "최근 실패 보고서 다운로드");
               menu.setOnMenuItemClickListener(
                   item -> {
                     if (item.getItemId() == 3) {
                       FailureJournalUi.download(activity, 0);
+                      return true;
+                    }
+                    if (item.getItemId() == 4) {
+                      BatchSheet.askPages(activity, this::toast);
                       return true;
                     }
                     boolean failures = item.getItemId() != 1;
@@ -112,8 +123,10 @@ public final class RecordsController {
     library.setLayoutManager(new GridLayoutManager(activity, 2));
     downloads.addItemDecoration(FoldLayoutController.gridDecoration(activity));
     library.addItemDecoration(FoldLayoutController.gridDecoration(activity));
-    downloads.setAdapter(downloadAdapter);
+    // Batch and merge tasks first, then single downloads (batch members are listed in their task).
+    downloads.setAdapter(new ConcatAdapter(taskCards, downloadAdapter));
     library.setAdapter(libraryAdapter);
+    bindLibraryActions();
     downloads.setItemAnimator(null);
     library.setItemAnimator(null);
     ((ChipGroup) activity.findViewById(R.id.download_filters))
@@ -131,8 +144,13 @@ public final class RecordsController {
               if (r - l != or - ol) resize();
             });
     com.adownloader.app.jobs.DownloadJobStore.observe(jobChanged);
+    com.adownloader.app.tasks.TaskStore.observe(jobChanged);
     resize();
     refresh(false);
+  }
+
+  private void toast(String text) {
+    if (!disposed) Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
   }
 
   public void resize() {
@@ -175,13 +193,20 @@ public final class RecordsController {
     io.execute(
         () -> {
           List<JSONObject> rows = DownloadHistory.read(activity);
+          var tasks = com.adownloader.app.tasks.TaskManager.get(activity);
+          Set<Long> members = tasks.store.memberJobs();
+          rows.removeIf(row -> members.contains(row.optLong("job")));
+          List<com.adownloader.app.tasks.TaskStore.Task> taskRows = tasks.store.tasks();
           for (JSONObject row : rows) if (DownloadHistory.done(row)) enrich(row, force);
           List<JSONObject> videos = loadOwnedVideos(rows);
           main.post(
               () -> {
                 if (disposed) return;
                 all = rows;
+                allTasks = taskRows;
                 ownedVideos = videos;
+                selectedVideos.retainAll(
+                    videos.stream().map(v -> v.optString("uri")).collect(java.util.stream.Collectors.toSet()));
                 loading = false;
                 render();
                 downloadRefresh.setRefreshing(false);
@@ -200,6 +225,8 @@ public final class RecordsController {
       if (DownloadHistory.done(row)
           && row.optBoolean("available")
           && !row.optString("mime").startsWith("audio/")) videos.put(row.optString("uri"), row);
+    // Videos the user imported from elsewhere on the device (kept by persisted read permission).
+    for (JSONObject row : LibraryImports.read(activity)) videos.putIfAbsent(row.optString("uri"), row);
     String[] columns = {
       MediaStore.Video.Media._ID,
       MediaStore.Video.Media.DISPLAY_NAME,
@@ -210,11 +237,9 @@ public final class RecordsController {
       MediaStore.Video.Media.WIDTH,
       MediaStore.Video.Media.HEIGHT
     };
-    String selection =
-        MediaStore.MediaColumns.OWNER_PACKAGE_NAME
-            + "=? AND "
-            + MediaStore.MediaColumns.RELATIVE_PATH
-            + " LIKE ?";
+    // Every video this app created (downloads in Movies/Adownloader and merge results wherever the
+    // user saved them); MediaStore only lists rows this app owns here.
+    String selection = MediaStore.MediaColumns.OWNER_PACKAGE_NAME + "=? AND " + MediaStore.MediaColumns.IS_PENDING + "=0";
     try (Cursor cursor =
         activity
             .getContentResolver()
@@ -222,10 +247,7 @@ public final class RecordsController {
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 columns,
                 selection,
-                new String[] {
-                  activity.getPackageName(),
-                  android.os.Environment.DIRECTORY_MOVIES + "/Adownloader/%"
-                },
+                new String[] {activity.getPackageName()},
                 MediaStore.Video.Media.DATE_ADDED + " DESC")) {
       while (cursor != null && cursor.moveToNext()) {
         String uri =
@@ -325,6 +347,20 @@ public final class RecordsController {
           || (filter == R.id.filter_done && done)
           || (filter == R.id.filter_failed && failure)) visible.add(row);
     }
+    List<com.adownloader.app.tasks.TaskStore.Task> tasks = new ArrayList<>();
+    for (var task : allTasks) {
+      boolean running = TaskText.activeTask(task.state), failure = TaskText.failedTask(task.state);
+      boolean done = com.adownloader.app.tasks.TaskManager.COMPLETED.equals(task.state);
+      if (running) active++;
+      else if (done) complete++;
+      else if (failure) failed++;
+      if (filter == R.id.filter_all
+          || (filter == R.id.filter_active && (running || com.adownloader.app.tasks.TaskManager.PAUSED.equals(task.state)))
+          || (filter == R.id.filter_done && done)
+          || (filter == R.id.filter_failed && failure)) tasks.add(task);
+    }
+    taskCards.rows = tasks;
+    taskCards.notifyDataSetChanged();
     // Visible from every tab: how many downloads are still running or waiting.
     View navigation = activity.findViewById(R.id.main_navigation);
     if (navigation instanceof com.google.android.material.bottomnavigation.BottomNavigationView) {
@@ -339,15 +375,19 @@ public final class RecordsController {
     libraryAdapter.rows = videos;
     downloadAdapter.notifyDataSetChanged();
     libraryAdapter.notifyDataSetChanged();
-    downloadEmpty.setVisibility(visible.isEmpty() ? View.VISIBLE : View.GONE);
+    downloadEmpty.setVisibility(visible.isEmpty() && tasks.isEmpty() ? View.VISIBLE : View.GONE);
     libraryEmpty.setVisibility(videos.isEmpty() ? View.VISIBLE : View.GONE);
     ((TextView) activity.findViewById(R.id.download_summary))
         .setText(
-            all.isEmpty()
+            all.isEmpty() && allTasks.isEmpty()
                 ? "원본 그대로, 내 기기에"
                 : "진행 중 " + active + " · 완료 " + complete + " · 실패 " + failed);
     ((TextView) activity.findViewById(R.id.library_summary))
-        .setText(videos.isEmpty() ? "좋아하는 플레이어로 이어서 감상하세요" : videos.size() + "개의 영상 · 기본 플레이어로 열기");
+        .setText(
+            videos.isEmpty()
+                ? "좋아하는 플레이어로 이어서 감상하세요"
+                : videos.size() + "개의 영상 · 길게 눌러 여러 개 선택");
+    renderSelection();
     ((TextView) downloadEmpty.findViewById(R.id.empty_title))
         .setText(filter == R.id.filter_all ? "아직 다운로드한 영상이 없습니다." : "해당하는 다운로드가 없습니다.");
   }
@@ -442,7 +482,9 @@ public final class RecordsController {
       else if (type.equals("AUDIO")) type = "오디오";
       else if (type.equals("RELAY_HLS")) type = "세션 HLS";
       String state =
-          row.optString("state") + (row.has("queue") ? " · " + row.optInt("queue") + "번째" : "");
+          "일반 · "
+              + row.optString("state")
+              + (row.has("queue") ? " · " + row.optInt("queue") + "번째" : "");
       holder.subtitle.setText(
           state + (type.isEmpty() ? "" : " · " + type) + (host.isEmpty() ? "" : " · " + host));
       holder.subtitle.setTextColor(
@@ -628,18 +670,193 @@ public final class RecordsController {
           row.optLong("duration") > 0 ? DownloadHistory.duration(row.optLong("duration")) : "");
       holder.duration.setVisibility(row.optLong("duration") > 0 ? View.VISIBLE : View.GONE);
       thumbnail(holder.image, row);
-      holder.itemView.setContentDescription(row.optString("name") + " 재생");
+      String uri = row.optString("uri");
+      boolean chosen = selectedVideos.contains(uri);
+      holder.check.setVisibility(selecting ? View.VISIBLE : View.GONE);
+      holder.check.setChecked(chosen);
+      if (row.optBoolean("imported"))
+        holder.detail.setText(holder.detail.getText() + " · 가져온 영상");
+      holder.itemView.setContentDescription(
+          row.optString("name") + (selecting ? (chosen ? " 선택됨" : " 선택 안 됨") : " 재생"));
       holder.itemView.setOnClickListener(
-          v -> MediaOpener.open(activity, row.optString("uri"), row.optString("mime")));
+          v -> {
+            if (selecting) toggle(uri);
+            else MediaOpener.open(activity, uri, row.optString("mime"));
+          });
+      holder.itemView.setOnLongClickListener(
+          v -> {
+            selecting = true;
+            toggle(uri);
+            return true;
+          });
+    }
+  }
+
+  // ---------------------------------------------------------------- My Videos multi-select
+
+  private void bindLibraryActions() {
+    activity.findViewById(R.id.library_select).setOnClickListener(v -> {
+      selecting = !selecting;
+      if (!selecting) selectedVideos.clear();
+      libraryAdapter.notifyDataSetChanged();
+      renderSelection();
+    });
+    activity.findViewById(R.id.library_import).setOnClickListener(v -> ((com.adownloader.app.MainActivity) activity).importVideos());
+    activity.findViewById(R.id.library_select_done).setOnClickListener(v -> {
+      selecting = false;
+      selectedVideos.clear();
+      libraryAdapter.notifyDataSetChanged();
+      renderSelection();
+    });
+    activity.findViewById(R.id.library_select_all).setOnClickListener(v -> {
+      if (selectedVideos.size() == ownedVideos.size()) selectedVideos.clear();
+      else for (JSONObject row : ownedVideos) selectedVideos.add(row.optString("uri"));
+      libraryAdapter.notifyDataSetChanged();
+      renderSelection();
+    });
+    activity.findViewById(R.id.library_merge).setOnClickListener(v -> mergeSelected());
+    activity.findViewById(R.id.library_delete).setOnClickListener(v -> deleteSelected());
+    activity.findViewById(R.id.library_move).setOnClickListener(this::moveSelected);
+    activity.findViewById(R.id.library_share).setOnClickListener(v -> shareSelected());
+  }
+
+  private void toggle(String uri) {
+    if (!selectedVideos.remove(uri)) selectedVideos.add(uri);
+    libraryAdapter.notifyDataSetChanged();
+    renderSelection();
+  }
+
+  private void renderSelection() {
+    View bar = activity.findViewById(R.id.library_selection_bar);
+    if (bar == null) return;
+    bar.setVisibility(selecting ? View.VISIBLE : View.GONE);
+    ((TextView) activity.findViewById(R.id.library_selection_count)).setText(selectedVideos.size() + "개 선택");
+    ((TextView) activity.findViewById(R.id.library_select_all))
+        .setText(!ownedVideos.isEmpty() && selectedVideos.size() == ownedVideos.size() ? "선택 해제" : "전체 선택");
+    ((TextView) activity.findViewById(R.id.library_select)).setText(selecting ? "선택 끝" : "선택");
+    for (int id : new int[] {R.id.library_merge, R.id.library_delete, R.id.library_move, R.id.library_share})
+      activity.findViewById(id).setEnabled(!selectedVideos.isEmpty());
+    activity.findViewById(R.id.library_merge).setEnabled(selectedVideos.size() >= 2);
+  }
+
+  /** The selected rows in the order shown (newest first), which the merge sheet can reorder. */
+  private List<JSONObject> selectedRows() {
+    List<JSONObject> rows = new ArrayList<>();
+    for (JSONObject row : ownedVideos) if (selectedVideos.contains(row.optString("uri"))) rows.add(row);
+    return rows;
+  }
+
+  private void mergeSelected() {
+    List<JSONObject> rows = selectedRows();
+    if (rows.size() < 2) return;
+    List<MergeSheet.Clip> clips = new ArrayList<>();
+    // Oldest first by default: usually the recording / download order.
+    rows.sort(Comparator.comparingLong(r -> r.optLong("time")));
+    for (JSONObject r : rows)
+      clips.add(new MergeSheet.Clip(Uri.parse(r.optString("uri")), r.optString("name"), r.optLong("time"), r.optLong("duration"), r.optLong("bytes")));
+    MergeSheet.show(activity, clips, ((com.adownloader.app.MainActivity) activity)::pickFolder, this::toast);
+  }
+
+  private void deleteSelected() {
+    List<JSONObject> rows = selectedRows();
+    if (rows.isEmpty()) return;
+    long imported = rows.stream().filter(r -> r.optBoolean("imported")).count();
+    UiSheets.action(
+        activity,
+        R.drawable.ic_block,
+        "영상 " + rows.size() + "개 삭제",
+        "Adownloader가 저장한 영상은 기기에서 삭제되며 복구할 수 없습니다."
+            + (imported > 0 ? "\n가져온 영상 " + imported + "개는 목록에서만 제거하고 원본 파일은 그대로 둡니다." : ""),
+        "취소",
+        "삭제",
+        () ->
+            io.execute(
+                () -> {
+                  int deleted = 0, removed = 0, failed = 0;
+                  for (JSONObject r : rows) {
+                    Uri uri = Uri.parse(r.optString("uri"));
+                    if (r.optBoolean("imported")) {
+                      LibraryImports.remove(activity, uri);
+                      removed++;
+                      continue;
+                    }
+                    try {
+                      if (activity.getContentResolver().delete(uri, null, null) > 0) deleted++;
+                      else failed++;
+                    } catch (RuntimeException notAllowed) {
+                      failed++;
+                    }
+                  }
+                  int d = deleted, x = removed, f = failed;
+                  main.post(() -> {
+                    selectedVideos.clear();
+                    selecting = false;
+                    toast("삭제 " + d + "개" + (x > 0 ? " · 목록에서 제거 " + x + "개" : "") + (f > 0 ? " · 삭제하지 못함 " + f + "개" : ""));
+                    refresh(true);
+                  });
+                }),
+        null,
+        null);
+  }
+
+  private void moveSelected(View anchor) {
+    List<JSONObject> rows = selectedRows();
+    if (rows.isEmpty()) return;
+    androidx.appcompat.widget.PopupMenu menu = new androidx.appcompat.widget.PopupMenu(activity, anchor);
+    for (int i = 0; i < MergeSheet.FOLDERS.length; i++) menu.getMenu().add(0, i, i, MergeSheet.FOLDERS[i] + "(으)로 이동");
+    menu.setOnMenuItemClickListener(item -> {
+      String folder = MergeSheet.FOLDERS[item.getItemId()];
+      io.execute(() -> {
+        int moved = 0, skipped = 0;
+        for (JSONObject r : rows) {
+          if (r.optBoolean("imported")) {
+            skipped++;
+            continue;
+          }
+          try {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
+            if (activity.getContentResolver().update(Uri.parse(r.optString("uri")), values, null, null) > 0) moved++;
+            else skipped++;
+          } catch (RuntimeException notAllowed) {
+            skipped++;
+          }
+        }
+        int m = moved, s = skipped;
+        main.post(() -> {
+          toast(folder + "(으)로 " + m + "개 이동" + (s > 0 ? " · 이동하지 못함 " + s + "개 (가져온 영상은 원래 위치 유지)" : ""));
+          refresh(true);
+        });
+      });
+      return true;
+    });
+    menu.show();
+  }
+
+  private void shareSelected() {
+    List<JSONObject> rows = selectedRows();
+    if (rows.isEmpty()) return;
+    ArrayList<Uri> uris = new ArrayList<>();
+    for (JSONObject r : rows) uris.add(Uri.parse(r.optString("uri")));
+    Intent send = new Intent(uris.size() == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE).setType("video/*");
+    if (uris.size() == 1) send.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+    else send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    try {
+      activity.startActivity(Intent.createChooser(send, "영상 공유"));
+    } catch (RuntimeException none) {
+      toast("공유할 앱이 없습니다.");
     }
   }
 
   private static final class LibraryHolder extends RecyclerView.ViewHolder {
     final ImageView image;
     final TextView title, detail, duration;
+    final CheckBox check;
 
     LibraryHolder(View view) {
       super(view);
+      check = view.findViewById(R.id.library_check);
       image = view.findViewById(R.id.library_thumbnail);
       title = view.findViewById(R.id.library_title);
       detail = view.findViewById(R.id.library_detail);
@@ -650,6 +867,7 @@ public final class RecordsController {
   public void close() {
     disposed = true;
     com.adownloader.app.jobs.DownloadJobStore.unobserve(jobChanged);
+    com.adownloader.app.tasks.TaskStore.unobserve(jobChanged);
     main.removeCallbacksAndMessages(null);
     io.shutdownNow();
     thumbnailRequests.values().forEach(CancellationSignal::cancel);

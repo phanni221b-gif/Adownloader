@@ -47,11 +47,50 @@ public final class MainActivity extends AppCompatActivity
   private final Handler handler = new Handler(Looper.getMainLooper());
   private boolean detectionNoticePending, refreshNoticeVisible;
   private final java.util.LinkedHashSet<String> refreshOffers = new java.util.LinkedHashSet<>();
+  private com.adownloader.app.batch.PageResolver pageResolver;
+  private androidx.activity.result.ActivityResultLauncher<String[]> importLauncher;
+  private androidx.activity.result.ActivityResultLauncher<Uri> folderLauncher;
+  private java.util.function.Consumer<Uri> folderCallback;
 
   @Override
   protected void onCreate(Bundle state) {
     getDelegate().setLocalNightMode(SettingsController.theme(this));
     super.onCreate(state);
+    // Registered before the activity starts, as Android requires.
+    importLauncher =
+        registerForActivityResult(
+            new androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+            uris -> {
+              if (uris == null || uris.isEmpty()) return;
+              com.adownloader.app.tasks.TaskManager.get(this)
+                  .execute(
+                      () -> {
+                        int added = LibraryImports.importPicked(getApplicationContext(), uris);
+                        runOnUiThread(
+                            () -> {
+                              if (isDestroyed()) return;
+                              notice(added > 0 ? "영상 " + added + "개를 내 영상에 추가했습니다." : "이미 추가된 영상입니다.");
+                              if (records != null) records.refresh(true);
+                            });
+                      });
+            });
+    folderLauncher =
+        registerForActivityResult(
+            new androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree(),
+            uri -> {
+              java.util.function.Consumer<Uri> callback = folderCallback;
+              folderCallback = null;
+              if (uri != null)
+                try {
+                  getContentResolver()
+                      .takePersistableUriPermission(
+                          uri,
+                          Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                } catch (SecurityException notPersistable) {
+                  // Usable for this session; a later merge to it may need the folder chosen again.
+                }
+              if (callback != null) callback.accept(uri);
+            });
     getWindow().setDecorFitsSystemWindows(false);
     geckoView = new GeckoView(this);
     if (state != null) selected = state.getInt("selected", R.id.nav_browser);
@@ -69,7 +108,11 @@ public final class MainActivity extends AppCompatActivity
             new MediaExtensionManager.StatusListener() {
               @Override
               public void onExtensionReady() {
-                runOnUiThread(() -> loadInitialPage());
+                runOnUiThread(
+                    () -> {
+                      loadInitialPage();
+                      if (pageResolver != null) pageResolver.wake();
+                    });
               }
 
               @Override
@@ -81,6 +124,9 @@ public final class MainActivity extends AppCompatActivity
                     });
               }
             });
+    pageResolver =
+        new com.adownloader.app.batch.PageResolver(
+            browser, mediaExtension, com.adownloader.app.tasks.TaskManager.get(this));
     mediaExtension.install();
     folds =
         new FoldLayoutController(
@@ -228,10 +274,15 @@ public final class MainActivity extends AppCompatActivity
               forwardItem.setVisible(compactToolbar());
               forwardItem.setEnabled(canForward);
               if (browserTools != null) browserTools.addMenu(menu);
+              menu.getMenu().add(0, R.id.menu_batch_pages, 90, "여러 페이지 일괄 다운로드");
               menu.setOnMenuItemClickListener(
                   item -> {
                     int id = item.getItemId();
                     if (browserTools != null && browserTools.handle(id)) return true;
+                    if (id == R.id.menu_batch_pages) {
+                      BatchSheet.askPages(this, this::notice);
+                      return true;
+                    }
                     if (id == R.id.menu_home) browser.load("https://www.google.com");
                     else if (id == R.id.menu_forward) browser.goForward();
                     else if (id == R.id.menu_clear_media) detector.reset();
@@ -251,7 +302,17 @@ public final class MainActivity extends AppCompatActivity
     mediaSheet =
         new MediaSheetController(
             this,
-            this::startDownload,
+            new MediaSheetController.Downloader() {
+              @Override
+              public void start(MediaCandidate candidate) {
+                startDownload(candidate);
+              }
+
+              @Override
+              public void batch(java.util.List<MediaCandidate> items, java.util.List<String> labels) {
+                startBatch(items, labels);
+              }
+            },
             new MediaSheetController.Page() {
               @Override
               public java.util.List<MediaCandidate> candidates() {
@@ -392,6 +453,39 @@ public final class MainActivity extends AppCompatActivity
                   .setAction("보기", v -> selectPage(R.id.nav_downloads))
                   .show();
             });
+  }
+
+  /** Several videos of the current page: opens the batch setup with their latest request context. */
+  private void startBatch(java.util.List<MediaCandidate> items, java.util.List<String> labels) {
+    java.util.List<BatchSheet.Source> sources = new java.util.ArrayList<>();
+    for (int i = 0; i < items.size(); i++) {
+      MediaCandidate item = items.get(i);
+      MediaCandidate current = detector.latest(item.getIdentityKey());
+      MediaCandidate ready = detector.forDownload(current == null ? item : current);
+      sources.add(new BatchSheet.Source(labels.get(i), ready, ready.getPageUrl(), Uri.parse(ready.getUrl()).getHost()));
+    }
+    String title = browser.getTitle();
+    BatchSheet.show(this, title == null || title.isBlank() ? "일괄 다운로드" : title, sources, this::notice);
+  }
+
+  /** My Videos → import local videos (system picker; read permission is persisted). */
+  public void importVideos() {
+    try {
+      importLauncher.launch(new String[] {"video/*"});
+    } catch (RuntimeException unavailable) {
+      notice("파일 선택 화면을 열 수 없습니다.");
+    }
+  }
+
+  /** Merge → choose another destination folder (system folder picker). */
+  public void pickFolder(java.util.function.Consumer<Uri> picked) {
+    folderCallback = picked;
+    try {
+      folderLauncher.launch(null);
+    } catch (RuntimeException unavailable) {
+      folderCallback = null;
+      notice("폴더 선택 화면을 열 수 없습니다.");
+    }
   }
 
   public void openJobPage(long id) {
@@ -677,6 +771,7 @@ public final class MainActivity extends AppCompatActivity
     super.onResume();
     handleJobIntent();
     com.adownloader.app.jobs.DownloadJobs.get(this).resumeQueued();
+    com.adownloader.app.tasks.TaskManager.get(this).resumeFromForeground();
     started = true;
     if (browser != null) {
       browser.setAppForeground(true);
@@ -732,6 +827,7 @@ public final class MainActivity extends AppCompatActivity
     UiSheets.close(this);
     if (folds != null) folds.close();
     if (popups != null) popups.close();
+    if (pageResolver != null) pageResolver.close();
     if (mediaExtension != null) mediaExtension.close();
     if (browser != null) browser.close();
     if (browserTools != null) browserTools.close();

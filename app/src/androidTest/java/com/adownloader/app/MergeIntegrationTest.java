@@ -1,0 +1,382 @@
+package com.adownloader.app;
+
+import static org.junit.Assert.*;
+
+import android.content.Context;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.os.*;
+import android.util.Log;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.uiautomator.UiDevice;
+import com.adownloader.app.download.TransferControl;
+import com.adownloader.app.merge.*;
+import com.adownloader.app.tasks.*;
+import java.io.File;
+import java.util.*;
+import java.util.concurrent.atomic.*;
+import org.json.JSONObject;
+import org.junit.*;
+import org.junit.runner.RunWith;
+
+/**
+ * The merge engine on the device's real extractor, codecs and MP4 writer, with self-generated
+ * media only. Every result is checked independently of the engine's own verification: colour of a
+ * frame in every clip (order), sample hashes (lossless), tracks, length, audio/video alignment.
+ * Facts are logged as MERGE_FACTS for the report.
+ */
+@RunWith(AndroidJUnit4.class)
+public class MergeIntegrationTest {
+  static final String FOLDER = "Movies/AdownloaderTest/";
+  private final Context context = MergeFixtures.target();
+
+  @Before
+  @After
+  public void clean() {
+    MergeFixtures.deleteFolder(FOLDER);
+    MergeFixtures.deleteFolder(FOLDER + "src/");
+  }
+
+  private MergeEngine.Request request(List<Uri> inputs, MergePlanner.Mode mode, String name) {
+    MergeEngine.Request r = new MergeEngine.Request();
+    r.inputs.addAll(inputs);
+    r.mode = mode;
+    r.fileName = name;
+    r.destination = MergeEngine.Destination.mediaStore(FOLDER);
+    r.workDirectory = new File(context.getCacheDir(), "merge-test-work");
+    return r;
+  }
+
+  private MergeEngine.Result run(MergeEngine engine, MergeEngine.Request r) throws Exception {
+    long started = SystemClock.elapsedRealtime();
+    MergeEngine.Result result = engine.run(r, (stage, phase, percent) -> {}, new TransferControl());
+    Log.i(
+        "Adownloader",
+        "MERGE_FACTS name=" + r.fileName
+            + " inputs=" + r.inputs.size()
+            + " mode=" + r.mode
+            + " method=" + result.method
+            + " durationMs=" + result.durationMs
+            + " bytes=" + result.bytes
+            + " elapsedMs=" + (SystemClock.elapsedRealtime() - started)
+            + " verification=" + engine.report.optJSONObject("verification")
+            + " plan=" + engine.report.optJSONObject("plan"));
+    assertTrue(engine.report.getJSONObject("verification").getBoolean("passed"));
+    return result;
+  }
+
+  /** Palette index of the centre of a frame at each time, with one retriever. */
+  private static List<Integer> coloursAt(Uri uri, List<Long> times) throws Exception {
+    List<Integer> out = new ArrayList<>();
+    try (MediaMetadataRetriever r = new MediaMetadataRetriever()) {
+      r.setDataSource(MergeFixtures.target(), uri);
+      for (long at : times) {
+        android.graphics.Bitmap frame = r.getFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST);
+        assertNotNull("frame at " + at, frame);
+        out.add(MergeFixtures.nearest(frame.getPixel(frame.getWidth() / 2, frame.getHeight() / 2)));
+        frame.recycle();
+      }
+    }
+    return out;
+  }
+
+  private static List<Long> midpoints(int clips, long clipUs) {
+    List<Long> out = new ArrayList<>();
+    for (int i = 0; i < clips; i++) out.add(i * clipUs + clipUs / 2);
+    return out;
+  }
+
+  @Test
+  public void twoClipsAreJoinedLosslesslyInOrderWithSync() throws Exception {
+    List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("c1.mp4"));
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, request(inputs, MergePlanner.Mode.AUTO, "two"));
+    assertEquals(MergePlanner.Method.STREAM_COPY, result.method);
+    // Lossless: the output's encoded video and audio samples are exactly the inputs', in order.
+    assertEquals(MergeFixtures.sampleHash(inputs, "video"), MergeFixtures.sampleHash(List.of(result.output), "video"));
+    assertEquals(MergeFixtures.sampleHash(inputs, "audio"), MergeFixtures.sampleHash(List.of(result.output), "audio"));
+    assertEquals(List.of(0, 1), coloursAt(result.output, midpoints(2, 2_000_000)));
+    long[] facts = MergeFixtures.facts(result.output);
+    assertEquals(4_000_000, facts[0], 200_000);
+    assertEquals(1, facts[1]);
+    long skew = MergeFixtures.maxClipStartSkew(result.output, List.of(0L, 2_000_000L), List.of(2_000_000L, 2_000_000L));
+    Log.i("Adownloader", "MERGE_FACTS sync two-clips maxClipStartSkewMs=" + skew / 1000);
+    assertTrue("audio/video start skew " + skew, skew <= 100_000);
+  }
+
+  @Test
+  public void tenFiftyHundredAndTwoHundredClipsKeepTheChosenOrder() throws Exception {
+    for (int count : new int[] {10, 50, 100, 200}) {
+      List<Uri> inputs = new ArrayList<>();
+      List<Integer> expected = new ArrayList<>();
+      for (int i = 0; i < count; i++) {
+        int colour = (i * 7 + count) % 10; // not the file order 0..9: proves the given order is used
+        inputs.add(MergeFixtures.file("c" + colour + ".mp4"));
+        expected.add(colour);
+      }
+      MergeEngine engine = new MergeEngine(context);
+      MergeEngine.Result result = run(engine, request(inputs, MergePlanner.Mode.AUTO, "clips-" + count));
+      assertEquals(MergePlanner.Method.STREAM_COPY, result.method);
+      assertEquals(count, engine.report.getJSONObject("verification").getInt("clipsFound"));
+      assertEquals(count * 2_000L, result.durationMs, 300 + count * 40L);
+      // Each clip lasts its longer track (AAC ends a few ms after the video), so sample at the real
+      // clip length: a fixed 2 s step drifts into the next clip after ~190 clips.
+      long clipUs = result.durationMs * 1000 / count;
+      assertEquals("clip order for " + count, expected, coloursAt(result.output, midpoints(count, clipUs)));
+      assertTrue(engine.report.getJSONObject("verification").getLong("maxClipStartAvSkewMs") <= 100);
+      context.getContentResolver().delete(result.output, null, null);
+    }
+  }
+
+  @Test
+  public void differentCodecsAndContainersAreReencodedToH264InOrder() throws Exception {
+    List<Uri> inputs = List.of(MergeFixtures.file("c2.mp4"), MergeFixtures.file("hevc.mp4"), MergeFixtures.file("vp9.webm"));
+    MergeEngine lossless = new MergeEngine(context);
+    try {
+      lossless.run(request(inputs, MergePlanner.Mode.LOSSLESS, "lossless-refused"), (s, p, x) -> {}, new TransferControl());
+      fail("lossless must refuse different codecs");
+    } catch (MergeException refused) {
+      assertEquals(MergeException.Stage.PLAN, refused.stage);
+      assertEquals("LOSSLESS_NOT_POSSIBLE", refused.code);
+    }
+    assertEquals("nothing is written when the merge is refused", 0, MergeFixtures.rowsIn(FOLDER));
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, request(inputs, MergePlanner.Mode.AUTO, "codecs"));
+    assertEquals(MergePlanner.Method.TRANSCODE, result.method);
+    assertEquals("video/avc", MergeFixtures.videoMime(result.output));
+    assertEquals(List.of(2, 0, 1), coloursAt(result.output, midpoints(3, 2_000_000)));
+    long[] facts = MergeFixtures.facts(result.output);
+    assertEquals(6_000_000, facts[0], 400_000);
+    assertEquals(1, facts[1]);
+  }
+
+  @Test
+  public void differentResolutionsBecomeOneSizeWithoutUpscalingTheResult() throws Exception {
+    List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("wide.mp4"));
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, request(inputs, MergePlanner.Mode.AUTO, "sizes"));
+    assertEquals(MergePlanner.Method.TRANSCODE, result.method);
+    long[] facts = MergeFixtures.facts(result.output);
+    // Equal running time: the larger of the two input sizes, never larger than any input.
+    assertTrue(facts[2] * facts[3] <= 640L * 360);
+    assertEquals(640 * 360, facts[2] * facts[3]);
+    assertEquals(List.of(0, 2), coloursAt(result.output, midpoints(2, 2_000_000)));
+  }
+
+  @Test
+  public void clipWithoutAudioGetsSilenceAndAudioStaysInSync() throws Exception {
+    List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("noaudio.mp4"), MergeFixtures.file("c1.mp4"));
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, request(inputs, MergePlanner.Mode.AUTO, "silent"));
+    assertEquals(MergePlanner.Method.TRANSCODE, result.method);
+    assertEquals(1, MergeFixtures.facts(result.output)[1]);
+    List<Long> starts = List.of(0L, 2_000_000L, 4_000_000L), lengths = List.of(2_000_000L, 2_000_000L, 2_000_000L);
+    long skew = MergeFixtures.maxClipStartSkew(result.output, starts, lengths);
+    Log.i("Adownloader", "MERGE_FACTS sync no-audio-transcode maxClipStartSkewMs=" + skew / 1000);
+    assertTrue("skew " + skew, skew <= 250_000);
+    assertEquals(List.of(0, 3, 1), coloursAt(result.output, midpoints(3, 2_000_000)));
+  }
+
+  @Test
+  public void portraitAndLandscapeKeepTheirAspectRatio() throws Exception {
+    List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("c1.mp4"), MergeFixtures.file("portrait.mp4"));
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, request(inputs, MergePlanner.Mode.AUTO, "orientation"));
+    assertEquals(MergePlanner.Method.TRANSCODE, result.method);
+    long[] facts = MergeFixtures.facts(result.output);
+    assertEquals("landscape footage is longer: landscape output", 320 * 180, facts[2] * facts[3]);
+    try (MediaMetadataRetriever r = new MediaMetadataRetriever()) {
+      r.setDataSource(context, result.output);
+      android.graphics.Bitmap frame = r.getFrameAtTime(5_000_000, MediaMetadataRetriever.OPTION_CLOSEST);
+      assertNotNull(frame);
+      assertEquals("portrait clip shown in the middle", 4, MergeFixtures.nearest(frame.getPixel(frame.getWidth() / 2, frame.getHeight() / 2)));
+      int edge = frame.getPixel(2, frame.getHeight() / 2);
+      int luminance = (((edge >> 16) & 255) + ((edge >> 8) & 255) + (edge & 255)) / 3;
+      assertTrue("pillarbox, not stretched: edge luminance " + luminance, luminance < 48);
+      frame.recycle();
+    }
+  }
+
+  @Test
+  public void differentAudioFormatIsUnified() throws Exception {
+    List<Uri> inputs = List.of(MergeFixtures.file("mono44.mp4"), MergeFixtures.file("c0.mp4"));
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, request(inputs, MergePlanner.Mode.AUTO, "audio-format"));
+    assertEquals(MergePlanner.Method.TRANSCODE, result.method);
+    assertTrue(engine.report.getJSONObject("plan").getJSONArray("incompatibilities").toString().contains("AUDIO_FORMAT_DIFFERS"));
+    long skew = MergeFixtures.maxClipStartSkew(result.output, List.of(0L, 2_000_000L), List.of(2_000_000L, 2_000_000L));
+    assertTrue("skew " + skew, skew <= 250_000);
+  }
+
+  @Test
+  public void notEnoughSpaceIsRefusedBeforeWritingAndOriginalsStayIntact() throws Exception {
+    List<Uri> inputs = MergeFixtures.colours(10);
+    String before = MergeFixtures.sha256(inputs.get(0));
+    MergeEngine.Request r = request(inputs, MergePlanner.Mode.AUTO, "no-space");
+    r.freeSpace = () -> 1024 * 1024;
+    MergeEngine engine = new MergeEngine(context);
+    try {
+      engine.run(r, (s, p, x) -> {}, new TransferControl());
+      fail();
+    } catch (MergeException e) {
+      assertEquals(MergeException.Stage.STORAGE_CHECK, e.stage);
+      assertEquals("STORAGE_INSUFFICIENT", e.code);
+    }
+    assertTrue(engine.report.getJSONObject("storage").getLong("requiredBytes") > 1024 * 1024);
+    assertEquals(0, MergeFixtures.rowsIn(FOLDER));
+    assertEquals(before, MergeFixtures.sha256(inputs.get(0)));
+  }
+
+  @Test
+  public void spaceRunningOutDuringTheMergeStopsSafely() throws Exception {
+    List<Uri> inputs = MergeFixtures.colours(20);
+    MergeEngine.Request r = request(inputs, MergePlanner.Mode.AUTO, "space-runs-out");
+    AtomicInteger reads = new AtomicInteger();
+    r.freeSpace = () -> reads.getAndIncrement() == 0 ? Long.MAX_VALUE / 4 : 1024 * 1024;
+    try {
+      new MergeEngine(context).run(r, (s, p, x) -> {}, new TransferControl());
+      fail();
+    } catch (MergeException e) {
+      assertEquals(MergeException.Stage.MERGE, e.stage);
+      assertEquals("STORAGE_LOW_DURING_MERGE", e.code);
+    }
+    assertEquals("the incomplete output is removed", 0, MergeFixtures.rowsIn(FOLDER));
+  }
+
+  @Test
+  public void cancelLeavesNothingAndTheMergeCanBeRunAgain() throws Exception {
+    List<Uri> inputs = MergeFixtures.colours(200);
+    TransferControl control = new TransferControl();
+    try {
+      new MergeEngine(context)
+          .run(
+              request(inputs, MergePlanner.Mode.AUTO, "cancel"),
+              (stage, phase, percent) -> {
+                if (percent >= 30) control.userStop(TransferControl.Stop.CANCEL);
+              },
+              control);
+      fail("cancel must stop the merge");
+    } catch (TransferControl.Stopped stopped) {
+      assertEquals(TransferControl.Stop.CANCEL, stopped.reason);
+    }
+    assertEquals(0, MergeFixtures.rowsIn(FOLDER));
+    MergeEngine again = new MergeEngine(context);
+    MergeEngine.Result result = run(again, request(inputs, MergePlanner.Mode.AUTO, "cancel-again"));
+    assertEquals(200, again.report.getJSONObject("verification").getInt("clipsFound"));
+    assertTrue(MergeFixtures.exists(result.output));
+  }
+
+  @Test
+  public void originalsAreDeletedOnlyWhenAskedAndOnlyAfterVerification() throws Exception {
+    Uri a = MergeFixtures.mediaStoreCopy("c0.mp4", FOLDER + "src/", "src-a.mp4");
+    Uri hevc = MergeFixtures.mediaStoreCopy("hevc.mp4", FOLDER + "src/", "src-hevc.mp4");
+    MergeEngine.Request refused = request(List.of(a, hevc), MergePlanner.Mode.LOSSLESS, "refused");
+    refused.deleteSources = true;
+    try {
+      new MergeEngine(context).run(refused, (s, p, x) -> {}, new TransferControl());
+      fail();
+    } catch (MergeException expected) {
+      assertEquals("LOSSLESS_NOT_POSSIBLE", expected.code);
+    }
+    assertTrue("a failed merge never deletes originals", MergeFixtures.exists(a) && MergeFixtures.exists(hevc));
+    Uri b = MergeFixtures.mediaStoreCopy("c1.mp4", FOLDER + "src/", "src-b.mp4");
+    MergeEngine.Request keep = request(List.of(a, b), MergePlanner.Mode.AUTO, "keep");
+    MergeEngine.Result kept = run(new MergeEngine(context), keep);
+    assertEquals(0, kept.deletedSources);
+    assertTrue("originals kept by default", MergeFixtures.exists(a) && MergeFixtures.exists(b));
+    MergeEngine.Request delete = request(List.of(a, b), MergePlanner.Mode.AUTO, "delete");
+    delete.deleteSources = true;
+    MergeEngine.Result deleted = run(new MergeEngine(context), delete);
+    assertEquals(2, deleted.deletedSources);
+    assertFalse(MergeFixtures.exists(a));
+    assertFalse(MergeFixtures.exists(b));
+    assertTrue(MergeFixtures.exists(deleted.output));
+    assertEquals(List.of(0, 1), coloursAt(deleted.output, midpoints(2, 2_000_000)));
+  }
+
+  /** A real, decodable result larger than 4 GiB (64-bit offsets), read back past the 4 GiB mark. */
+  @Test
+  public void resultLargerThanFourGibIsValid() throws Exception {
+    Uri noise = MergeFixtures.file("noise.mp4");
+    long size = new File(noise.getPath()).length();
+    assertTrue("noise fixture present: " + size, size > 20L * 1024 * 1024);
+    long target = (long) (4.4 * 1024 * 1024 * 1024);
+    int copies = (int) Math.min(250, (target + size - 1) / size);
+    long free = new StatFs(Environment.getExternalStorageDirectory().getPath()).getAvailableBytes();
+    Log.i("Adownloader", "MERGE_FACTS large fixtureBytes=" + size + " copies=" + copies + " freeBytes=" + free);
+    assertTrue("emulator needs free space for a 4 GiB result: " + free, free > (long) copies * size + 512L * 1024 * 1024);
+    List<Uri> inputs = new ArrayList<>(Collections.nCopies(copies, noise));
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, request(inputs, MergePlanner.Mode.LOSSLESS, "over-4gib"));
+    try {
+      assertEquals(MergePlanner.Method.STREAM_COPY, result.method);
+      assertTrue("result is larger than 4 GiB: " + result.bytes, result.bytes > 4L * 1024 * 1024 * 1024);
+      assertEquals(copies, engine.report.getJSONObject("verification").getInt("clipsFound"));
+      // Read the very last video sample: its data lies beyond the 32-bit offset range.
+      android.media.MediaExtractor e = new android.media.MediaExtractor();
+      try {
+        e.setDataSource(context, result.output, null);
+        e.selectTrack(0);
+        e.seekTo(result.durationMs * 1000, android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+        assertTrue(e.getSampleTime() > (result.durationMs - 2000) * 1000);
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(4 * 1024 * 1024);
+        assertTrue(e.readSampleData(buffer, 0) > 0);
+      } finally {
+        e.release();
+      }
+    } finally {
+      context.getContentResolver().delete(result.output, null, null);
+    }
+  }
+
+  /** Through the task system: the merge service keeps working with the screen off. */
+  @Test
+  public void mergeServiceFinishesWithTheScreenOffAndWritesADiagnostic() throws Exception {
+    UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+    device.wakeUp();
+    // Started from the visible app, as a user would; the screen is then turned off.
+    InstrumentationRegistry.getInstrumentation()
+        .startActivitySync(
+            new android.content.Intent(context, MainActivity.class)
+                .setData(Uri.parse("http://127.0.0.1:9/"))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+    TaskManager tasks = TaskManager.get(context);
+    assertTrue(tasks.waitReady(30_000));
+    List<TaskManager.MergeSource> sources = new ArrayList<>();
+    for (int i = 0; i < 100; i++) sources.add(new TaskManager.MergeSource(MergeFixtures.file("c" + (i % 10) + ".mp4"), "c" + i, 2000));
+    JSONObject settings = new JSONObject().put("mode", "AUTO").put("name", "service-screen-off").put("relativePath", FOLDER);
+    long[] id = {-1};
+    java.util.concurrent.CountDownLatch created = new java.util.concurrent.CountDownLatch(1);
+    InstrumentationRegistry.getInstrumentation()
+        .runOnMainSync(() -> tasks.createMerge("service-screen-off", sources, settings, value -> {
+          id[0] = value;
+          created.countDown();
+        }));
+    assertTrue(created.await(30, java.util.concurrent.TimeUnit.SECONDS));
+    assertTrue(id[0] > 0);
+    device.sleep();
+    try {
+      long end = SystemClock.elapsedRealtime() + 240_000;
+      TaskStore.Task task = tasks.store.task(id[0]);
+      while (SystemClock.elapsedRealtime() < end && !(TaskManager.COMPLETED.equals(task.state) || TaskManager.FAILED.equals(task.state))) {
+        Thread.sleep(250);
+        task = tasks.store.task(id[0]);
+      }
+      Log.i("Adownloader", "MERGE_FACTS service state=" + task.state + " error=" + task.error + " screenOn=" + context.getSystemService(PowerManager.class).isInteractive());
+      assertEquals(TaskManager.COMPLETED, task.state);
+      assertEquals("STREAM_COPY", task.settings.getString("method"));
+      Uri output = Uri.parse(task.settings.getString("output"));
+      assertTrue(MergeFixtures.exists(output));
+      File report = TaskDiagnostics.export(context, id[0]);
+      String text = new String(java.nio.file.Files.readAllBytes(report.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+      assertTrue(text.contains("\"stageMs\""));
+      assertTrue(text.contains("\"codecCompatibility\""));
+      assertTrue(text.contains("\"integrity\""));
+      assertFalse("no file paths in diagnostics", text.contains("merge-fixtures") || text.contains("file:"));
+      tasks.delete(id[0]);
+    } finally {
+      device.wakeUp();
+    }
+  }
+}

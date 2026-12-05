@@ -1,0 +1,35 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:paddingTop="12dp">
+    <View android:layout_width="32dp" android:layout_height="4dp" android:layout_gravity="center_horizontal" android:background="@color/outline" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="24dp" android:layout_marginTop="16dp" android:gravity="center_vertical">
+        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="영상 병합" android:textAppearance="@style/UiTitle" />
+        <ImageButton android:id="@+id/merge_close" style="@style/UiIconButton" android:src="@drawable/ic_close" android:contentDescription="닫기" />
+    </LinearLayout>
+    <TextView android:id="@+id/merge_summary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="4dp" android:textAppearance="@style/UiBody" />
+    <TextView android:id="@+id/merge_analysis" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="4dp" android:textAppearance="@style/UiBody" android:text="영상 정보 분석 중…" />
+    <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:scrollbars="none" android:paddingHorizontal="20dp">
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="vertical">
+            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center_vertical">
+                <com.google.android.material.button.MaterialButton android:id="@+id/merge_sort_name" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="이름순" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/merge_sort_date" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="날짜순" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/merge_sort_length" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="길이순" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/merge_reverse" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="역순" />
+            </LinearLayout>
+            <com.google.android.material.chip.ChipGroup android:id="@+id/merge_mode" android:layout_width="wrap_content" android:layout_height="wrap_content" app:singleSelection="true" app:selectionRequired="true" app:singleLine="true">
+                <com.google.android.material.chip.Chip android:id="@+id/merge_mode_auto" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="자동" android:checked="true" />
+                <com.google.android.material.chip.Chip android:id="@+id/merge_mode_lossless" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="무손실" />
+                <com.google.android.material.chip.Chip android:id="@+id/merge_mode_compatible" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="호환성 우선" />
+            </com.google.android.material.chip.ChipGroup>
+        </LinearLayout>
+    </HorizontalScrollView>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:minHeight="160dp">
+        <androidx.recyclerview.widget.RecyclerView android:id="@+id/merge_list" android:layout_width="match_parent" android:layout_height="match_parent" android:paddingHorizontal="8dp" android:clipToPadding="false" />
+    </FrameLayout>
+    <TextView android:id="@+id/merge_order" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="8dp" android:maxLines="3" android:ellipsize="end" android:textAppearance="@style/UiBody" />
+    <EditText android:id="@+id/merge_name" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="20dp" android:layout_marginTop="8dp" android:hint="결과 파일 이름" android:inputType="text" android:importantForAutofill="no" android:maxLines="1" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="20dp" android:gravity="center_vertical">
+        <TextView android:id="@+id/merge_destination" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:textAppearance="@style/UiBody" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/merge_destination_change" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="저장 위치" />
+    </LinearLayout>
+    <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/merge_delete_sources" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:text="결과 검증 후 원본 삭제" android:checked="false" />
+    <com.google.android.material.button.MaterialButton android:id="@+id/merge_start" style="@style/UiAction" android:layout_width="match_parent" android:layout_height="56dp" android:layout_margin="16dp" android:text="병합 시작" />
+</LinearLayout>

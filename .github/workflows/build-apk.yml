@@ -107,6 +107,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.6.0'
+      - name: Free runner disk for the 4 GiB merge result
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost "$AGENT_TOOLSDIRECTORY/CodeQL"
+          df -h "$GITHUB_WORKSPACE"
       - name: Generate synthetic test media
         timeout-minutes: 12
         run: |
@@ -126,6 +130,8 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
+          # The merge test writes a result larger than 4 GiB inside the emulator.
+          disk-size: 14G
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash ci/run-android-tests.sh
       - uses: actions/upload-artifact@v4

@@ -17,6 +17,9 @@ import org.w3c.dom.*;
 public final class MediaSheetController {
   public interface Downloader {
     void start(MediaCandidate candidate);
+
+    /** Several videos of this page as one batch (entries in the list's order). */
+    default void batch(List<MediaCandidate> candidates, List<String> labels) {}
   }
 
   /** The page the list belongs to. */
@@ -235,8 +238,42 @@ public final class MediaSheetController {
         new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     rowParams.setMargins(Math.round(20 * dp), 0, Math.round(20 * dp), Math.round(8 * dp));
     root.addView(row, at + 1, rowParams);
-    row.addView(button(R.id.media_rescan, "영상 후보 재검색", v -> rescan()), weight(dp));
-    row.addView(button(R.id.media_reload, "페이지 새로고침", v -> reload()), weight(dp));
+    // One row: a second row would push the list's download buttons off small screens.
+    row.addView(button(R.id.media_rescan, "재검색", "영상 후보 재검색", v -> rescan(), dp), weight(dp));
+    row.addView(button(R.id.media_reload, "새로고침", "페이지 새로고침", v -> reload(), dp), weight(dp));
+    // Single download stays on each entry; this takes several entries as one batch.
+    row.addView(button(R.id.media_batch, "일괄 다운로드", "일괄 다운로드", v -> batch(), dp), weight(dp));
+  }
+
+  /** The downloadable entries of the list, in its order, as a batch. */
+  private void batch() {
+    List<MediaCandidate> items = new ArrayList<>();
+    List<String> labels = new ArrayList<>();
+    var grouped = groups(shown);
+    for (int i = 0; i < grouped.size(); i++) {
+      MediaCandidate item = grouped.get(i).primary();
+      if (!supported(item)) continue;
+      items.add(item);
+      labels.add(name(item, i));
+    }
+    // Videos of one page usually share the page title: tell them apart by their own file name.
+    Map<String, Integer> seen = new HashMap<>();
+    for (String l : labels) seen.merge(l, 1, Integer::sum);
+    for (int i = 0; i < labels.size(); i++) {
+      if (seen.get(labels.get(i)) < 2) continue;
+      String file = DownloadFileName.label(Collections.emptyMap(), items.get(i).getUrl());
+      labels.set(
+          i,
+          labels.get(i)
+              + " · "
+              + (file.equals("동영상 다운로드") ? String.format(Locale.ROOT, "영상 %02d", i + 1) : file));
+    }
+    if (items.isEmpty()) {
+      android.widget.Toast.makeText(activity, "일괄로 받을 수 있는 영상이 없습니다.", android.widget.Toast.LENGTH_SHORT).show();
+      return;
+    }
+    if (dialog != null) dialog.dismiss();
+    downloader.batch(items, labels);
   }
 
   private static LinearLayout.LayoutParams weight(float dp) {
@@ -245,12 +282,18 @@ public final class MediaSheetController {
     return p;
   }
 
-  private View button(int id, String text, View.OnClickListener click) {
+  private View button(int id, String text, String description, View.OnClickListener click, float dp) {
     var button =
         new com.google.android.material.button.MaterialButton(
             activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
     button.setId(id);
     button.setText(text);
+    button.setContentDescription(description);
+    button.setMaxLines(1);
+    int pad = Math.round(4 * dp);
+    button.setPadding(pad, button.getPaddingTop(), pad, button.getPaddingBottom());
+    androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+        button, 10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
     button.setOnClickListener(click);
     return button;
   }

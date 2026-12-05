@@ -1,0 +1,10 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingVertical="6dp" android:paddingHorizontal="8dp">
+    <CheckBox android:id="@+id/entry_check" android:layout_width="48dp" android:layout_height="48dp" />
+    <TextView android:id="@+id/entry_number" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="40dp" android:gravity="center" android:paddingHorizontal="6dp" android:paddingVertical="4dp" android:background="@drawable/bg_badge" android:textColor="@color/brand" android:textSize="12sp" android:textStyle="bold" />
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="12dp" android:orientation="vertical">
+        <TextView android:id="@+id/entry_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:maxLines="2" android:ellipsize="end" android:textColor="@color/ink" android:textSize="15sp" android:fontFamily="sans-serif-medium" />
+        <TextView android:id="@+id/entry_info" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:maxLines="3" android:ellipsize="end" android:textAppearance="@style/UiBody" />
+        <com.google.android.material.progressindicator.LinearProgressIndicator android:id="@+id/entry_progress" android:layout_width="match_parent" android:layout_height="4dp" android:layout_marginTop="6dp" android:visibility="gone" app:trackCornerRadius="2dp" app:indicatorColor="@color/brand" app:trackColor="@color/surface_muted" />
+    </LinearLayout>
+    <ImageView android:id="@+id/entry_handle" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:src="@drawable/ic_menu" app:tint="@color/ink_muted" android:contentDescription="끌어서 순서 변경" />
+</LinearLayout>

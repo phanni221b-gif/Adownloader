@@ -378,6 +378,40 @@ public final class DownloadJobStore extends SQLiteOpenHelper {
     }
   }
 
+  /**
+   * A job for the same media that a new request should reuse instead of downloading again: one
+   * waiting, running or paused, or completed with its file still present.
+   */
+  public synchronized Job reusable(String identity) {
+    if (identity == null || identity.isEmpty()) return null;
+    try (Cursor c =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT id FROM jobs WHERE identity=? AND state IN"
+                    + " ('QUEUED','PREPARING','DOWNLOADING','PAUSED','FINALIZING','COMPLETED')"
+                    + " ORDER BY updated DESC",
+                new String[] {identity})) {
+      while (c.moveToNext()) {
+        Job job = get(c.getLong(0));
+        if (job == null) continue;
+        if (job.state != State.COMPLETED) return job;
+        if (!job.uri.isEmpty() && exists(Uri.parse(job.uri))) return job;
+      }
+    }
+    return null;
+  }
+
+  private boolean exists(Uri uri) {
+    try (Cursor c =
+        context
+            .getContentResolver()
+            .query(uri, new String[] {MediaStore.MediaColumns._ID}, null, null, null)) {
+      return c != null && c.moveToFirst();
+    } catch (Exception unavailable) {
+      return false;
+    }
+  }
+
   public synchronized Job needsRefresh(String identity) {
     try (Cursor c =
         getReadableDatabase()

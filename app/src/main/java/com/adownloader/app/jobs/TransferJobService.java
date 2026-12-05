@@ -16,6 +16,8 @@ public final class TransferJobService extends JobService implements DownloadJobs
     this.parameters = parameters;
     stopped = false;
     jobs = DownloadJobs.get(this);
+    // Batch groups follow their jobs while downloads run in the background.
+    com.adownloader.app.tasks.TaskManager.get(this);
     jobs.attach(this);
     setNotification(
         parameters,

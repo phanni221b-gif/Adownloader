@@ -1,0 +1,409 @@
+package com.adownloader.app;
+
+import static org.junit.Assert.*;
+
+import android.app.Instrumentation;
+import android.content.*;
+import android.net.Uri;
+import android.util.Log;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.uiautomator.*;
+import com.adownloader.app.browser.BrowserSessionManager;
+import com.adownloader.app.download.CandidateAccess;
+import com.adownloader.app.jobs.*;
+import com.adownloader.app.media.MediaDetector;
+import com.adownloader.app.tasks.*;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+import org.json.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+
+/**
+ * Batch downloads on permitted, self-served pages: one page with several videos (started from the
+ * media list's batch button) and several pages with one video each, including a page the server
+ * refuses, a page whose video the server refuses, a page without video and a duplicate address.
+ * Facts are logged as BATCH_FACTS.
+ */
+@RunWith(AndroidJUnit4.class)
+public class BatchIntegrationTest {
+  private static final String TAG = "BATCH_FACTS";
+  private final Instrumentation app = InstrumentationRegistry.getInstrumentation();
+  private final Context context = app.getTargetContext();
+  private ServerSocket server;
+  private ExecutorService network;
+  private MainActivity activity;
+  private int port;
+  private volatile long slowClipMs, holdFirstUntilThirdBatch = -1;
+  private int parallelBefore = -1;
+  private final List<String> requests = Collections.synchronizedList(new ArrayList<>());
+
+  @Before
+  public void start() throws Exception {
+    app.getUiAutomation().executeShellCommand("pm grant com.adownloader.app android.permission.POST_NOTIFICATIONS").close();
+    CandidateAccess.clear();
+    server = new ServerSocket(0, 32, InetAddress.getByName("0.0.0.0"));
+    port = server.getLocalPort();
+    network = Executors.newCachedThreadPool();
+    network.execute(() -> {
+      while (!server.isClosed())
+        try {
+          Socket socket = server.accept();
+          network.execute(() -> serve(socket));
+        } catch (IOException ignored) {
+        }
+    });
+  }
+
+  @After
+  public void stop() throws Exception {
+    if (activity != null) app.runOnMainSync(() -> activity.finish());
+    TaskManager tasks = TaskManager.get(context);
+    DownloadJobs jobs = DownloadJobs.get(context);
+    if (parallelBefore > 0) jobs.setParallelLimit(parallelBefore);
+    for (TaskStore.Task t : tasks.store.tasks()) {
+      for (TaskStore.Item i : tasks.store.items(t.id)) {
+        if (t.kind == TaskStore.Kind.BATCH && i.job > 0) {
+          DownloadJobStore.Job job = jobs.store.get(i.job);
+          if (job != null && !job.uri.isEmpty())
+            try {
+              context.getContentResolver().delete(Uri.parse(job.uri), null, null);
+            } catch (RuntimeException ignored) {
+            }
+          jobs.store.state(i.job, DownloadJobStore.State.CANCELED, "");
+          jobs.store.cleanup(i.job);
+        }
+      }
+      String output = t.settings.optString("output");
+      if (!output.isEmpty())
+        try {
+          context.getContentResolver().delete(Uri.parse(output), null, null);
+        } catch (RuntimeException ignored) {
+        }
+      tasks.store.delete(t.id);
+    }
+    jobs.store.clearTerminal(DownloadJobStore.State.CANCELED);
+    server.close();
+    network.shutdownNow();
+    CandidateAccess.clear();
+  }
+
+  private String base() {
+    return "http://127.0.0.1:" + port;
+  }
+
+  private void serve(Socket socket) {
+    try (Socket client = socket) {
+      BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.ISO_8859_1));
+      String first = in.readLine();
+      if (first == null) return;
+      String path = first.split(" ")[1].replaceAll("\\?.*", "");
+      String range = null;
+      for (String line; (line = in.readLine()) != null && !line.isEmpty(); )
+        if (line.toLowerCase(Locale.ROOT).startsWith("range:")) range = line.substring(6).trim();
+      requests.add(path);
+      String status = "200 OK", type = "text/html; charset=utf-8";
+      byte[] body;
+      if (path.equals("/multi.html"))
+        body = html("<video src='/clip/0.mp4' preload='metadata'></video><video src='/clip/1.mp4' preload='metadata'></video><video src='/clip/2.mp4' preload='metadata'></video>");
+      else if (path.matches("/page/[0-9]+\\.html"))
+        body = html("<h1>Episode " + path.replaceAll("\\D", "") + "</h1><video src='/clip/" + path.replaceAll("\\D", "") + ".mp4' preload='metadata'></video>");
+      else if (path.equals("/page/media-blocked.html")) body = html("<video src='/forbidden/x.mp4' preload='metadata'></video>");
+      else if (path.equals("/page/empty.html")) body = html("<p>No video on this page.</p>");
+      else if (path.equals("/page/blocked.html") || path.startsWith("/forbidden/")) {
+        status = "403 Forbidden";
+        type = "text/plain";
+        body = "forbidden".getBytes(StandardCharsets.UTF_8);
+      } else if (path.matches("/clip/[0-9]+\\.mp4")) {
+        // "/clip/12.mp4" → 12 (not "124": the 4 of "mp4" is a digit too).
+        int n = Integer.parseInt(path.substring("/clip/".length(), path.length() - ".mp4".length()));
+        if (n == 1 && holdFirstUntilThirdBatch > 0) holdFirstClip();
+        if (slowClipMs > 0) Thread.sleep(slowClipMs);
+        type = "video/mp4";
+        try (InputStream asset = app.getContext().getAssets().open("fixtures/merge/c" + (n % 10) + ".mp4")) {
+          body = asset.readAllBytes();
+        }
+      } else {
+        status = "404 Not Found";
+        type = "text/plain";
+        body = new byte[0];
+      }
+      int start = 0, end = body.length - 1;
+      if (range != null && status.startsWith("200") && type.equals("video/mp4")) {
+        String[] bounds = range.replace("bytes=", "").split("-");
+        start = Integer.parseInt(bounds[0]);
+        if (bounds.length > 1 && !bounds[1].isEmpty()) end = Math.min(end, Integer.parseInt(bounds[1]));
+        status = "206 Partial Content";
+      }
+      String header =
+          "HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\nContent-Length: " + Math.max(0, end - start + 1)
+              + (type.equals("video/mp4") ? "\r\nAccept-Ranges: bytes" : "")
+              + (status.startsWith("206") ? "\r\nContent-Range: bytes " + start + "-" + end + "/" + body.length : "")
+              + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+      OutputStream out = client.getOutputStream();
+      out.write(header.getBytes(StandardCharsets.US_ASCII));
+      if (body.length > 0) out.write(body, start, end - start + 1);
+      out.flush();
+    } catch (Exception ignored) {
+    }
+  }
+
+  /**
+   * Holds every request for video 1 (at most 40 s) until video 3 (item number 4) has finished, so
+   * completion order really differs from the numbers.
+   */
+  private void holdFirstClip() throws InterruptedException {
+    TaskManager tasks = TaskManager.get(context);
+    long batch = holdFirstUntilThirdBatch;
+    long until = System.currentTimeMillis() + 40_000; // below the downloader's 45 s read timeout
+    while (System.currentTimeMillis() < until) {
+      TaskStore.Item first = null, third = null;
+      for (TaskStore.Item i : tasks.store.items(batch)) {
+        if (i.number == 1) first = i;
+        if (i.number == 4) third = i;
+      }
+      // Every request for video 1 waits (the download can start before the item records its job).
+      if (first == null) return;
+      if (third != null && !TaskManager.WAITING.equals(third.state) && !TaskManager.CHECKING.equals(third.state)
+          && !TaskManager.I_QUEUED.equals(third.state) && !TaskManager.DOWNLOADING.equals(third.state)) return;
+      Thread.sleep(200);
+    }
+  }
+
+  private static byte[] html(String inner) {
+    return ("<!DOCTYPE html><meta charset='utf-8'><title>batch fixture</title>" + inner).getBytes(StandardCharsets.UTF_8);
+  }
+
+  private void launch(String path) {
+    activity =
+        (MainActivity)
+            app.startActivitySync(
+                new Intent(context, MainActivity.class)
+                    .setData(Uri.parse(base() + path))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+  }
+
+  private MediaDetector detector() throws Exception {
+    var f = MainActivity.class.getDeclaredField("browser");
+    f.setAccessible(true);
+    return ((BrowserSessionManager) f.get(activity)).getDetector();
+  }
+
+  private void waitFor(String what, long ms, Callable<Boolean> done) throws Exception {
+    long until = System.currentTimeMillis() + ms;
+    while (System.currentTimeMillis() < until) {
+      if (done.call()) return;
+      Thread.sleep(250);
+    }
+    fail("timed out: " + what);
+  }
+
+  private TaskStore.Task newestBatch(TaskManager tasks) {
+    for (TaskStore.Task t : tasks.store.tasks()) if (t.kind == TaskStore.Kind.BATCH) return t;
+    return null;
+  }
+
+  private TaskStore.Task child(TaskManager tasks, long parent) {
+    for (TaskStore.Task t : tasks.store.tasks()) if (t.parent == parent) return t;
+    return null;
+  }
+
+  private static List<Integer> colours(Uri uri, int clips) throws Exception {
+    List<Integer> out = new ArrayList<>();
+    try (android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever()) {
+      r.setDataSource(MergeFixtures.target(), uri);
+      for (int i = 0; i < clips; i++) {
+        android.graphics.Bitmap f = r.getFrameAtTime(i * 2_000_000L + 1_000_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST);
+        assertNotNull(f);
+        out.add(MergeFixtures.nearest(f.getPixel(f.getWidth() / 2, f.getHeight() / 2)));
+      }
+    }
+    return out;
+  }
+
+  private JSONObject facts(TaskManager tasks, long id) throws Exception {
+    JSONArray items = new JSONArray();
+    for (TaskStore.Item i : tasks.store.items(id))
+      items.put(new JSONObject().put("number", i.number).put("state", i.state).put("error", i.error).put("percent", i.percent));
+    TaskStore.Task t = tasks.store.task(id);
+    return new JSONObject().put("state", t.state).put("phase", t.phase).put("percent", t.percent).put("items", items);
+  }
+
+  /** Download popup → batch button → batch setup → start: downloads, then merges in the chosen order. */
+  @Test
+  public void singlePageBatchFromTheMediaListKeepsPartsAndMergesInTheChosenOrder() throws Exception {
+    launch("/multi.html");
+    waitFor("three candidates", 30_000, () -> detector().snapshot().size() >= 3);
+    UiDevice device = UiDevice.getInstance(app);
+    device.findObject(By.res("com.adownloader.app", "media_action")).click();
+    UiObject2 batch = device.wait(Until.findObject(By.res("com.adownloader.app", "media_batch")), 10_000);
+    assertNotNull("download popup offers batch download", batch);
+    batch.click();
+    UiObject2 startButton = device.wait(Until.findObject(By.res("com.adownloader.app", "batch_start_button")), 10_000);
+    assertNotNull(startButton);
+    assertTrue(device.findObject(By.res("com.adownloader.app", "batch_summary")).getText().contains("전체 3개"));
+    device.findObject(By.text("개별 + 병합 모두")).click();
+    device.findObject(By.text("번호 내림차순")).click();
+    device.findObject(By.res("com.adownloader.app", "batch_start_button")).click();
+    TaskManager tasks = TaskManager.get(context);
+    waitFor("batch created", 15_000, () -> newestBatch(tasks) != null);
+    long id = newestBatch(tasks).id;
+    waitFor("batch downloaded and merged", 180_000, () -> TaskManager.COMPLETED.equals(tasks.store.task(id).state) || TaskManager.MERGE_FAILED.equals(tasks.store.task(id).state) || TaskManager.NEEDS_DECISION.equals(tasks.store.task(id).state));
+    Log.i(TAG, "single-page " + facts(tasks, id));
+    assertEquals(TaskManager.COMPLETED, tasks.store.task(id).state);
+    List<TaskStore.Item> items = tasks.store.items(id);
+    assertEquals(3, items.size());
+    List<Integer> numbers = new ArrayList<>();
+    for (TaskStore.Item i : items) {
+      numbers.add(i.number);
+      assertEquals(TaskManager.DONE, i.state);
+      assertTrue("individual file kept (save both)", MergeFixtures.exists(Uri.parse(i.uri)));
+    }
+    assertEquals("descending number order", List.of(2, 1, 0), numbers);
+    List<Integer> parts = new ArrayList<>();
+    for (TaskStore.Item i : items) parts.add(colours(Uri.parse(i.uri), 1).get(0));
+    TaskStore.Task merge = child(tasks, id);
+    assertNotNull(merge);
+    Log.i(TAG, "single-page parts=" + parts + " merge settings=" + merge.settings + " report=" + merge.report);
+    assertEquals("each downloaded part is its own video", List.of(2, 1, 0), parts);
+    assertEquals(TaskManager.COMPLETED, merge.state);
+    assertEquals("merge follows the chosen order", List.of(2, 1, 0), colours(Uri.parse(merge.settings.getString("output")), 3));
+    // The batch's member jobs are listed in the batch, not as single downloads.
+    Set<Long> members = tasks.store.memberJobs();
+    for (TaskStore.Item i : items) assertTrue(members.contains(i.job));
+
+    // Same videos again: no second download (the existing jobs are reused).
+    int jobsBefore = DownloadJobs.get(context).store.list().size();
+    List<TaskManager.BatchSource> again = new ArrayList<>();
+    int n = 0;
+    for (MediaCandidate c : detector().snapshot()) again.add(new TaskManager.BatchSource(n++, "again", detector().forDownload(c), null));
+    CountDownLatch created = new CountDownLatch(1);
+    long[] second = {-1};
+    app.runOnMainSync(() -> tasks.createBatch("again", new JSONObject(), again, (task, queued, dupes) -> {
+      second[0] = task;
+      created.countDown();
+    }));
+    assertTrue(created.await(30, TimeUnit.SECONDS));
+    waitFor("reused batch completes", 30_000, () -> TaskManager.COMPLETED.equals(tasks.store.task(second[0]).state));
+    assertEquals("no duplicate download jobs", jobsBefore, DownloadJobs.get(context).store.list().size());
+  }
+
+  /**
+   * Each video on its own page. Page and media addresses are separate; a refused page, a refused
+   * video and a page without video are classified and stop; nothing is merged with a gap until the
+   * user decides; the merge follows the numbers even though video 1 finishes last.
+   */
+  @Test
+  public void multiPageBatchClassifiesRefusalsAndMergesByNumberNotCompletionOrder() throws Exception {
+    launch("/page/9.html");
+    TaskManager tasks = TaskManager.get(context);
+    assertTrue(tasks.waitReady(30_000));
+    // Parallel downloads (the user setting defaults to one at a time, which finishes in queue order).
+    DownloadJobs downloads = DownloadJobs.get(context);
+    parallelBefore = downloads.parallelLimit();
+    downloads.setParallelLimit(DownloadJobs.MAX_PARALLEL);
+    String[] pages = {"/page/1.html", "/page/2.html", "/page/blocked.html", "/page/3.html", "/page/media-blocked.html", "/page/empty.html", "/page/1.html"};
+    List<TaskManager.BatchSource> sources = new ArrayList<>();
+    for (int i = 0; i < pages.length; i++) sources.add(new TaskManager.BatchSource(i + 1, pages[i], null, base() + pages[i]));
+    JSONObject settings = new JSONObject().put("save", "BOTH").put("mergeMode", "AUTO").put("mergeName", "multi-page");
+    CountDownLatch created = new CountDownLatch(1);
+    long[] result = {-1, -1, -1};
+    app.runOnMainSync(() -> tasks.createBatch("multi-page", settings, sources, (task, queued, dupes) -> {
+      result[0] = task;
+      result[1] = queued;
+      result[2] = dupes;
+      created.countDown();
+    }));
+    assertTrue(created.await(30, TimeUnit.SECONDS));
+    long id = result[0];
+    holdFirstUntilThirdBatch = id;
+    assertEquals("duplicate page registered once", 1, result[2]);
+    assertEquals(6, result[1]);
+    waitFor("pages resolved and downloaded", 240_000, () -> TaskManager.NEEDS_DECISION.equals(tasks.store.task(id).state));
+    Log.i(TAG, "multi-page " + facts(tasks, id));
+    Map<Integer, TaskStore.Item> byNumber = new HashMap<>();
+    for (TaskStore.Item i : tasks.store.items(id)) byNumber.put(i.number, i);
+    for (int ok : new int[] {1, 2, 4}) assertEquals("item " + ok, TaskManager.DONE, byNumber.get(ok).state);
+    assertEquals(TaskManager.BLOCKED, byNumber.get(3).state);
+    assertEquals("PAGE_BLOCKED_HTTP_403", byNumber.get(3).error);
+    assertEquals(TaskManager.BLOCKED, byNumber.get(5).state);
+    assertTrue(byNumber.get(5).error, byNumber.get(5).error.startsWith("MEDIA_"));
+    assertEquals(TaskManager.NO_MEDIA, byNumber.get(6).state);
+    JSONObject secret = tasks.store.secret(byNumber.get(1).id);
+    assertTrue(secret.getString("page").endsWith("/page/1.html"));
+    assertTrue(secret.getString("media").endsWith("/clip/1.mp4"));
+    DownloadJobStore jobs = DownloadJobs.get(context).store;
+    long firstDone = jobs.get(byNumber.get(1).job).updated, thirdDone = jobs.get(byNumber.get(4).job).updated;
+    Log.i(TAG, "multi-page completion video1=" + firstDone + " video3=" + thirdDone + " requests=" + requests);
+    assertTrue(
+        "video 1 completed after video 3 (completion order differs from the numbers): " + firstDone + " vs " + thirdDone,
+        firstDone > thirdDone);
+    TaskStore.Task waiting = tasks.store.task(id);
+    assertNull("no merge with a gap before the user decides", child(tasks, id));
+    assertEquals(TaskManager.NEEDS_DECISION, waiting.state);
+
+    // Retrying never retries a server refusal; the page without video is checked again.
+    long emptyBefore = tasks.store.item(byNumber.get(6).id).updated;
+    Thread.sleep(5); // the retry's updates get a later timestamp
+    tasks.retry(id, null);
+    // retry() is asynchronous: wait until the empty page was really checked again, not for the
+    // state it already had before the retry ran.
+    waitFor("retry settles", 120_000, () -> {
+      TaskStore.Item empty = tasks.store.item(byNumber.get(6).id);
+      return empty.updated > emptyBefore && TaskManager.NO_MEDIA.equals(empty.state)
+          && TaskManager.NEEDS_DECISION.equals(tasks.store.task(id).state);
+    });
+    assertEquals(TaskManager.BLOCKED, tasks.store.item(byNumber.get(3).id).state);
+
+    tasks.decide(id, TaskManager.Decision.MERGE_WITHOUT_FAILED);
+    waitFor("merged without the failed items", 120_000, () -> TaskManager.COMPLETED.equals(tasks.store.task(id).state) || TaskManager.MERGE_FAILED.equals(tasks.store.task(id).state));
+    Log.i(TAG, "multi-page after decision " + facts(tasks, id));
+    assertEquals(TaskManager.COMPLETED, tasks.store.task(id).state);
+    TaskStore.Task merge = child(tasks, id);
+    assertEquals(TaskManager.COMPLETED, merge.state);
+    assertEquals("number order 1, 2, 3", List.of(1, 2, 3), colours(Uri.parse(merge.settings.getString("output")), 3));
+    File report = TaskDiagnostics.export(context, id);
+    String text = new String(java.nio.file.Files.readAllBytes(report.toPath()), StandardCharsets.UTF_8);
+    Log.i(TAG, "diagnostic " + text.replace('\n', ' '));
+    JSONObject task = new JSONObject(text).getJSONObject("task");
+    assertEquals(id, task.getLong("groupId"));
+    assertEquals(7 - 1, task.getInt("totalItems"));
+    assertTrue(task.getJSONArray("blockedNumbers").toString().contains("3"));
+    assertFalse("no addresses in diagnostics", text.contains("127.0.0.1") || text.contains("/page/") || text.contains("/clip/"));
+  }
+
+  @Test
+  public void batchPausesAndResumes() throws Exception {
+    slowClipMs = 4_000;
+    launch("/multi.html");
+    waitFor("three candidates", 30_000, () -> detector().snapshot().size() >= 3);
+    TaskManager tasks = TaskManager.get(context);
+    List<TaskManager.BatchSource> sources = new ArrayList<>();
+    int n = 1;
+    for (MediaCandidate c : detector().snapshot()) sources.add(new TaskManager.BatchSource(n++, "pause " + n, detector().forDownload(c), null));
+    CountDownLatch created = new CountDownLatch(1);
+    long[] id = {-1};
+    JSONObject settings = new JSONObject().put("save", "EACH");
+    app.runOnMainSync(() -> tasks.createBatch("pause", settings, sources, (task, q, d) -> {
+      id[0] = task;
+      created.countDown();
+    }));
+    assertTrue(created.await(30, TimeUnit.SECONDS));
+    tasks.pause(id[0]);
+    waitFor("batch paused", 20_000, () -> TaskManager.PAUSED.equals(tasks.store.task(id[0]).state));
+    waitFor("jobs paused", 30_000, () -> {
+      for (TaskStore.Item i : tasks.store.items(id[0]))
+        if (!(TaskManager.I_PAUSED.equals(i.state) || TaskManager.DONE.equals(i.state))) return false;
+      return true;
+    });
+    Log.i(TAG, "paused " + facts(tasks, id[0]));
+    slowClipMs = 0;
+    tasks.resume(id[0]);
+    waitFor("resumed batch completes", 90_000, () -> TaskManager.COMPLETED.equals(tasks.store.task(id[0]).state));
+    for (TaskStore.Item i : tasks.store.items(id[0])) assertEquals(TaskManager.DONE, i.state);
+  }
+}
