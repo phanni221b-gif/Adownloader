@@ -17,6 +17,9 @@ import org.w3c.dom.*;
 public final class MediaSheetController {
   public interface Downloader {
     void start(MediaCandidate candidate);
+
+    /** Several videos of this page as one batch (entries in the list's order). */
+    default void batch(List<MediaCandidate> candidates, List<String> labels) {}
   }
 
   /** The page the list belongs to. */
@@ -237,6 +240,44 @@ public final class MediaSheetController {
     root.addView(row, at + 1, rowParams);
     row.addView(button(R.id.media_rescan, "영상 후보 재검색", v -> rescan()), weight(dp));
     row.addView(button(R.id.media_reload, "페이지 새로고침", v -> reload()), weight(dp));
+    // Single download stays on each entry; this takes several entries as one batch.
+    LinearLayout batchRow = new LinearLayout(activity);
+    LinearLayout.LayoutParams batchParams =
+        new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    batchParams.setMargins(Math.round(20 * dp), 0, Math.round(20 * dp), Math.round(8 * dp));
+    root.addView(batchRow, at + 2, batchParams);
+    batchRow.addView(button(R.id.media_batch, "일괄 다운로드", v -> batch()), weight(dp));
+  }
+
+  /** The downloadable entries of the list, in its order, as a batch. */
+  private void batch() {
+    List<MediaCandidate> items = new ArrayList<>();
+    List<String> labels = new ArrayList<>();
+    var grouped = groups(shown);
+    for (int i = 0; i < grouped.size(); i++) {
+      MediaCandidate item = grouped.get(i).primary();
+      if (!supported(item)) continue;
+      items.add(item);
+      labels.add(name(item, i));
+    }
+    // Videos of one page usually share the page title: tell them apart by their own file name.
+    Map<String, Integer> seen = new HashMap<>();
+    for (String l : labels) seen.merge(l, 1, Integer::sum);
+    for (int i = 0; i < labels.size(); i++) {
+      if (seen.get(labels.get(i)) < 2) continue;
+      String file = DownloadFileName.label(Collections.emptyMap(), items.get(i).getUrl());
+      labels.set(
+          i,
+          labels.get(i)
+              + " · "
+              + (file.equals("동영상 다운로드") ? String.format(Locale.ROOT, "영상 %02d", i + 1) : file));
+    }
+    if (items.isEmpty()) {
+      android.widget.Toast.makeText(activity, "일괄로 받을 수 있는 영상이 없습니다.", android.widget.Toast.LENGTH_SHORT).show();
+      return;
+    }
+    if (dialog != null) dialog.dismiss();
+    downloader.batch(items, labels);
   }
 
   private static LinearLayout.LayoutParams weight(float dp) {

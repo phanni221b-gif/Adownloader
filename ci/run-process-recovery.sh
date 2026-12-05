@@ -28,9 +28,9 @@ capture_failure() {
   adb pull /sdcard/Download/recovery-failure.xml "process-recovery-results/$method.xml" || true
 }
 run_case() {
-  local method="$1"
+  local method="$1" class="${2:-ProcessRecoveryTest}"
   echo "RECOVERY_CASE $method"
-  if ! timeout 150s adb shell am instrument -w -e externalRecovery true -e class "com.adownloader.app.ProcessRecoveryTest#$method" com.adownloader.app.test/androidx.test.runner.AndroidJUnitRunner | tee "process-recovery-results/$method.txt"; then
+  if ! timeout 150s adb shell am instrument -w -e externalRecovery true -e class "com.adownloader.app.$class#$method" com.adownloader.app.test/androidx.test.runner.AndroidJUnitRunner | tee "process-recovery-results/$method.txt"; then
     capture_failure "$method"
     return 1
   fi
@@ -57,3 +57,12 @@ run_case taskRemovalContinuesQueueNotificationAndReloadsBrowser
 run_case prepareCookieHls
 adb shell am force-stop com.adownloader.app
 run_case recoverCookieHls
+
+# Batch and merge: work in progress when the process is killed.
+run_case prepareBatchKill TaskRecoveryTest
+adb shell am force-stop com.adownloader.app
+run_case recoverBatchKill TaskRecoveryTest
+
+run_case prepareMergeKill TaskRecoveryTest
+adb shell am force-stop com.adownloader.app
+run_case recoverMergeKill TaskRecoveryTest

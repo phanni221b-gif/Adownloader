@@ -1,0 +1,41 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:paddingTop="12dp">
+    <View android:layout_width="32dp" android:layout_height="4dp" android:layout_gravity="center_horizontal" android:background="@color/outline" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="24dp" android:layout_marginTop="16dp" android:gravity="center_vertical">
+        <TextView android:id="@+id/batch_title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="일괄 다운로드" android:textAppearance="@style/UiTitle" />
+        <ImageButton android:id="@+id/batch_close" style="@style/UiIconButton" android:src="@drawable/ic_close" android:contentDescription="닫기" />
+    </LinearLayout>
+    <TextView android:id="@+id/batch_summary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="4dp" android:textAppearance="@style/UiBody" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="20dp" android:layout_marginTop="8dp" android:gravity="center_vertical">
+        <com.google.android.material.button.MaterialButton android:id="@+id/batch_select_all" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="전체 선택" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/batch_select_none" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="선택 해제" />
+        <Space android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+        <EditText android:id="@+id/batch_start" android:layout_width="64dp" android:layout_height="48dp" android:hint="시작" android:inputType="number" android:importantForAutofill="no" android:gravity="center" android:textSize="14sp" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="~" android:textAppearance="@style/UiBody" />
+        <EditText android:id="@+id/batch_end" android:layout_width="64dp" android:layout_height="48dp" android:hint="끝" android:inputType="number" android:importantForAutofill="no" android:gravity="center" android:textSize="14sp" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/batch_range" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="범위 선택" />
+    </LinearLayout>
+    <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:scrollbars="none" android:paddingHorizontal="20dp">
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="vertical">
+            <com.google.android.material.chip.ChipGroup android:id="@+id/batch_sort" android:layout_width="wrap_content" android:layout_height="wrap_content" app:singleSelection="true" app:selectionRequired="true" app:singleLine="true">
+                <com.google.android.material.chip.Chip android:id="@+id/batch_sort_asc" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="번호 오름차순" android:checked="true" />
+                <com.google.android.material.chip.Chip android:id="@+id/batch_sort_desc" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="번호 내림차순" />
+                <com.google.android.material.chip.Chip android:id="@+id/batch_sort_custom" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="사용자 지정 순서" />
+            </com.google.android.material.chip.ChipGroup>
+            <com.google.android.material.chip.ChipGroup android:id="@+id/batch_save" android:layout_width="wrap_content" android:layout_height="wrap_content" app:singleSelection="true" app:selectionRequired="true" app:singleLine="true">
+                <com.google.android.material.chip.Chip android:id="@+id/batch_save_each" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="각각 저장" android:checked="true" />
+                <com.google.android.material.chip.Chip android:id="@+id/batch_save_merged" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="하나로 병합" />
+                <com.google.android.material.chip.Chip android:id="@+id/batch_save_both" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="개별 + 병합 모두" />
+            </com.google.android.material.chip.ChipGroup>
+            <com.google.android.material.chip.ChipGroup android:id="@+id/batch_merge_mode" android:layout_width="wrap_content" android:layout_height="wrap_content" android:visibility="gone" app:singleSelection="true" app:selectionRequired="true" app:singleLine="true">
+                <com.google.android.material.chip.Chip android:id="@+id/batch_mode_auto" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="병합: 자동" android:checked="true" />
+                <com.google.android.material.chip.Chip android:id="@+id/batch_mode_lossless" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="무손실" />
+                <com.google.android.material.chip.Chip android:id="@+id/batch_mode_compatible" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="호환성 우선" />
+            </com.google.android.material.chip.ChipGroup>
+        </LinearLayout>
+    </HorizontalScrollView>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:minHeight="160dp">
+        <androidx.recyclerview.widget.RecyclerView android:id="@+id/batch_list" android:layout_width="match_parent" android:layout_height="match_parent" android:paddingHorizontal="8dp" android:clipToPadding="false" />
+    </FrameLayout>
+    <TextView android:id="@+id/batch_estimate" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="8dp" android:textAppearance="@style/UiBody" />
+    <com.google.android.material.button.MaterialButton android:id="@+id/batch_start_button" style="@style/UiAction" android:layout_width="match_parent" android:layout_height="56dp" android:layout_margin="16dp" android:text="다운로드 시작" app:icon="@drawable/ic_download" />
+</LinearLayout>

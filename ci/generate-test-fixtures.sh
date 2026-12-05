@@ -29,3 +29,22 @@ media_lines() { grep -E '^(#EXTINF|[^#])' "$1"; }
 { printf '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n'; media_lines "$DEST/disc/a.m3u8"; echo '#EXT-X-DISCONTINUITY'; media_lines "$DEST/disc/b.m3u8"; echo '#EXT-X-ENDLIST'; } > "$DEST/disc/joined.m3u8"
 { printf '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n'; media_lines "$DEST/disc/a.m3u8"; echo '#EXT-X-DISCONTINUITY'; media_lines "$DEST/disc/c.m3u8"; echo '#EXT-X-ENDLIST'; } > "$DEST/disc/mismatch.m3u8"
 rm -f "$DEST/disc/second.mp4" "$DEST/disc/other.mp4"
+
+# Merge fixtures: ten solid-colour clips with identical encoder settings (stream-copy compatible),
+# each with its own tone, so order can be checked by decoding a frame of every clip.
+mkdir -p "$DEST/merge"
+COLORS=(0xE02020 0x20C020 0x2040E0 0xE0E020 0xE020E0 0x20E0E0 0xF08020 0x808080 0x8020C0 0xFFFFFF)
+for i in "${!COLORS[@]}"; do
+  ffmpeg -y -v error -f lavfi -i "color=c=${COLORS[$i]}:s=320x180:r=30" -f lavfi -i "sine=frequency=$((300 + i * 60)):sample_rate=48000" -t 2 -c:v libx264 -preset ultrafast -g 30 -pix_fmt yuv420p -c:a aac -b:a 64k -ac 2 -movflags +faststart "$DEST/merge/c$i.mp4"
+done
+# Different codec (H.265, and VP9/Opus in WebM), different resolution, no audio, portrait pixels,
+# and different audio format (44.1 kHz mono): each needs the compatibility (re-encode) merge.
+ffmpeg -y -v error -f lavfi -i "color=c=0xE02020:s=320x180:r=30" -f lavfi -i "sine=frequency=700:sample_rate=48000" -t 2 -c:v libx265 -preset ultrafast -x265-params log-level=error -tag:v hvc1 -pix_fmt yuv420p -c:a aac -b:a 64k -ac 2 "$DEST/merge/hevc.mp4"
+ffmpeg -y -v error -f lavfi -i "color=c=0x20C020:s=320x180:r=30" -f lavfi -i "sine=frequency=800:sample_rate=48000" -t 2 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 200k -pix_fmt yuv420p -c:a libopus -b:a 64k -ac 2 "$DEST/merge/vp9.webm"
+ffmpeg -y -v error -f lavfi -i "color=c=0x2040E0:s=640x360:r=30" -f lavfi -i "sine=frequency=900:sample_rate=48000" -t 2 -c:v libx264 -preset ultrafast -g 30 -pix_fmt yuv420p -c:a aac -b:a 64k -ac 2 "$DEST/merge/wide.mp4"
+ffmpeg -y -v error -f lavfi -i "color=c=0xE0E020:s=320x180:r=30" -t 2 -an -c:v libx264 -preset ultrafast -g 30 -pix_fmt yuv420p "$DEST/merge/noaudio.mp4"
+ffmpeg -y -v error -f lavfi -i "color=c=0xE020E0:s=180x320:r=30" -f lavfi -i "sine=frequency=1000:sample_rate=48000" -t 2 -c:v libx264 -preset ultrafast -g 30 -pix_fmt yuv420p -c:a aac -b:a 64k -ac 2 "$DEST/merge/portrait.mp4"
+ffmpeg -y -v error -f lavfi -i "color=c=0x20E0E0:s=320x180:r=25" -f lavfi -i "sine=frequency=1100:sample_rate=44100" -t 2 -c:v libx264 -preset ultrafast -g 25 -pix_fmt yuv420p -c:a aac -b:a 64k -ac 1 "$DEST/merge/mono44.mp4"
+# ~50 MB of near-incompressible noise: copied ~90x into one result to exceed 4 GiB (real, decodable).
+ffmpeg -y -v error -f lavfi -i "color=c=gray:s=640x360:r=24,noise=alls=100:allf=t+u" -f lavfi -i "sine=frequency=500:sample_rate=48000" -t 8 -c:v libx264 -preset ultrafast -qp 1 -g 24 -pix_fmt yuv420p -c:a aac -b:a 64k -ac 2 -movflags +faststart "$DEST/merge/noise.mp4"
+ls -l "$DEST/merge"

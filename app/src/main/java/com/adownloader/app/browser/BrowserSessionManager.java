@@ -79,12 +79,109 @@ public final class BrowserSessionManager {
 
   public MediaDetector detectorFor(GeckoSession session) {
     for (Tab tab : tabs) if (tab.session == session) return tab.detector;
+    for (Worker worker : workers) if (worker.session == session) return worker.detector;
     return null;
   }
 
   public void setSessionObserver(BiConsumer<GeckoSession, Boolean> value) {
     observer = value;
-    if (value != null) for (Tab tab : tabs) value.accept(tab.session, true);
+    if (value != null) {
+      for (Tab tab : tabs) value.accept(tab.session, true);
+      for (Worker worker : workers) value.accept(worker.session, true);
+    }
+  }
+
+  /**
+   * A hidden session used by multi-page batches: it loads one page at a time with the same engine,
+   * cookies and media detection as a tab, but is never shown, never listed as a tab, opens no
+   * popups and keeps any playback muted.
+   */
+  public static final class Worker {
+    public final GeckoSession session = new GeckoSession();
+    public final MediaDetector detector = new MediaDetector((candidate, count) -> {});
+    private final NavigationPolicy policy = new NavigationPolicy();
+    public volatile boolean loading;
+    public volatile int loads;
+    public volatile String url = "about:blank";
+    public volatile Runnable stopped;
+  }
+
+  private final List<Worker> workers = new ArrayList<>();
+
+  public Worker openWorker() {
+    Worker worker = new Worker();
+    worker.session.setMediaSessionDelegate(
+        new MediaSession.Delegate() {
+          @Override
+          public void onActivated(GeckoSession session, MediaSession media) {
+            media.muteAudio(true);
+          }
+        });
+    worker.session.setNavigationDelegate(
+        new GeckoSession.NavigationDelegate() {
+          @Override
+          public void onLocationChange(
+              GeckoSession source,
+              String value,
+              List<GeckoSession.PermissionDelegate.ContentPermission> permissions,
+              Boolean gesture) {
+            worker.url = value == null ? "about:blank" : value;
+            worker.detector.pageChanged(worker.url);
+            worker.policy.committed(worker.url);
+          }
+
+          @Override
+          public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession source, LoadRequest request) {
+            String scheme = android.net.Uri.parse(request.uri).getScheme();
+            boolean web = "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
+            if ((!web && !"about".equalsIgnoreCase(scheme)) || request.target == TARGET_WINDOW_NEW)
+              return GeckoResult.deny();
+            return null;
+          }
+
+          @Override
+          public GeckoResult<GeckoSession> onNewSession(GeckoSession source, String uri) {
+            return null; // no popups from a hidden page
+          }
+        });
+    worker.session.setProgressDelegate(
+        new GeckoSession.ProgressDelegate() {
+          @Override
+          public void onPageStart(GeckoSession source, String uri) {
+            worker.loading = true;
+          }
+
+          @Override
+          public void onPageStop(GeckoSession source, boolean success) {
+            worker.loading = false;
+            worker.loads++;
+            Runnable callback = worker.stopped;
+            if (callback != null) callback.run();
+          }
+        });
+    worker.session.open(runtime);
+    worker.session.setActive(true);
+    workers.add(worker);
+    if (observer != null) observer.accept(worker.session, true);
+    return worker;
+  }
+
+  public void loadWorker(Worker worker, String url) {
+    worker.detector.reset();
+    worker.policy.beginUserNavigation(url);
+    worker.loading = true;
+    worker.session.loadUri(url);
+  }
+
+  public void closeWorker(Worker worker) {
+    if (!workers.remove(worker)) return;
+    if (observer != null) observer.accept(worker.session, false);
+    worker.stopped = null;
+    worker.session.setNavigationDelegate(null);
+    worker.session.setProgressDelegate(null);
+    worker.session.setMediaSessionDelegate(null);
+    worker.detector.clearPrivateState();
+    worker.session.close();
   }
 
   public boolean newTab(String url) {
@@ -466,6 +563,7 @@ public final class BrowserSessionManager {
   }
 
   public void close() {
+    for (Worker worker : new ArrayList<>(workers)) closeWorker(worker);
     view.releaseSession();
     active = null;
     for (Tab tab : tabs) {

@@ -39,6 +39,7 @@ public final class DownloadService extends Service implements DownloadJobs.Host 
     super.onCreate();
     startForeground(JobNotifications.SUMMARY, JobNotifications.running(this, null));
     jobs = DownloadJobs.get(this);
+    com.adownloader.app.tasks.TaskManager.get(this);
     jobs.attach(this);
     wake =
         getSystemService(PowerManager.class)

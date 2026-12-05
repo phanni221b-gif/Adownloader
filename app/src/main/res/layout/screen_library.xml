@@ -1,6 +1,25 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
-    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="24dp" android:text="내 영상" android:textAppearance="@style/UiTitle" />
-    <TextView android:id="@+id/library_summary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="4dp" android:layout_marginBottom="24dp" android:text="좋아하는 플레이어로 이어서 감상하세요" android:textAppearance="@style/UiBody" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="16dp" android:gravity="center_vertical">
+        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="내 영상" android:textAppearance="@style/UiTitle" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/library_select" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="선택" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/library_import" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="가져오기" />
+    </LinearLayout>
+    <TextView android:id="@+id/library_summary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="4dp" android:layout_marginBottom="16dp" android:text="좋아하는 플레이어로 이어서 감상하세요" android:textAppearance="@style/UiBody" />
+    <LinearLayout android:id="@+id/library_selection_bar" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" android:paddingHorizontal="8dp" android:background="@drawable/bg_thumb" android:visibility="gone">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+            <TextView android:id="@+id/library_selection_count" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="8dp" android:textColor="@color/ink" android:textStyle="bold" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/library_select_all" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="전체 선택" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/library_select_done" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="닫기" />
+        </LinearLayout>
+        <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:scrollbars="none">
+            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content">
+                <com.google.android.material.button.MaterialButton android:id="@+id/library_merge" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="병합" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/library_delete" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="삭제" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/library_move" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="이동" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/library_share" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="공유" />
+            </LinearLayout>
+        </HorizontalScrollView>
+    </LinearLayout>
     <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
         <androidx.swiperefreshlayout.widget.SwipeRefreshLayout android:id="@+id/library_refresh" android:layout_width="match_parent" android:layout_height="match_parent">
             <androidx.recyclerview.widget.RecyclerView android:id="@+id/library_list" android:layout_width="match_parent" android:layout_height="match_parent" android:paddingHorizontal="16dp" android:paddingBottom="16dp" android:clipToPadding="false" />

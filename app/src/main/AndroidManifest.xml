@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Local video merging (Android 15+ type for transcoding / media processing). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
 
     <application
         android:allowBackup="false"
@@ -55,6 +57,10 @@
             android:name=".DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".tasks.MergeService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|mediaProcessing" />
     <service android:name=".jobs.TransferJobService" android:enabled="@bool/user_transfer_available" tools:targetApi="34" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <receiver android:name=".jobs.JobActionReceiver" android:exported="false" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.diagnostics" android:exported="false" android:grantUriPermissions="true">

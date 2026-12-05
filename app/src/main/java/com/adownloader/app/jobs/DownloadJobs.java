@@ -65,48 +65,65 @@ public final class DownloadJobs {
   public void enqueue(MediaCandidate candidate, java.util.function.LongConsumer completed) {
     commands.execute(
         () -> {
-          long id = -1;
-          try {
-            if (candidate.getType() == MediaCandidate.MediaType.PROTECTED)
-              throw new DownloadError(DownloadError.Category.UNSUPPORTED_FORMAT);
-            JSONObject headers = new JSONObject();
-            candidate
-                .getHeaders()
-                .forEach(
-                    (name, value) -> {
-                      if (MediaHeaders.allowed(name))
-                        try {
-                          headers.put(name, value);
-                        } catch (JSONException ignored) {
-                        }
-                    });
-            JSONObject metadata = new JSONObject(candidate.getMetadata());
-            metadata.put("detectionSource", candidate.getSource());
-            JSONObject request =
-                new JSONObject()
-                    .put("url", candidate.getUrl())
-                    .put("page", candidate.getPageUrl())
-                    .put("headers", headers)
-                    .put("metadata", metadata);
-            var playback = MediaProbeService.shared().prepareCaptured(candidate);
-            if (playback != null) usePlayback(request, playback);
-            String identity = candidate.getIdentityKey();
-            id =
-                store.enqueue(
-                    identity,
-                    candidate.getType().name(),
-                    DownloadFileName.label(candidate.getMetadata(), candidate.getUrl()),
-                    android.net.Uri.parse(candidate.getUrl()).getHost(),
-                    request);
-          } catch (Exception failed) {
-          }
-          long result = id;
+          long result = insert(candidate);
           main.post(
               () -> {
                 if (result > 0) schedule();
                 if (completed != null) completed.accept(result);
               });
         });
+  }
+
+  /**
+   * For batches: the id of a job for the same media that is waiting, running, paused or completed
+   * (no second download of the same video), otherwise a newly queued job; -1 when refused.
+   */
+  public Future<Long> submitOrReuse(MediaCandidate candidate) {
+    return commands.submit(
+        () -> {
+          DownloadJobStore.Job existing = store.reusable(candidate.getIdentityKey());
+          if (existing != null) return existing.id;
+          long id = insert(candidate);
+          if (id > 0) main.post(this::schedule);
+          return id;
+        });
+  }
+
+  /** Queues one job (runs on the command thread); -1 when the candidate cannot be queued. */
+  private long insert(MediaCandidate candidate) {
+    try {
+      if (candidate.getType() == MediaCandidate.MediaType.PROTECTED)
+        throw new DownloadError(DownloadError.Category.UNSUPPORTED_FORMAT);
+      JSONObject headers = new JSONObject();
+      candidate
+          .getHeaders()
+          .forEach(
+              (name, value) -> {
+                if (MediaHeaders.allowed(name))
+                  try {
+                    headers.put(name, value);
+                  } catch (JSONException ignored) {
+                  }
+              });
+      JSONObject metadata = new JSONObject(candidate.getMetadata());
+      metadata.put("detectionSource", candidate.getSource());
+      JSONObject request =
+          new JSONObject()
+              .put("url", candidate.getUrl())
+              .put("page", candidate.getPageUrl())
+              .put("headers", headers)
+              .put("metadata", metadata);
+      var playback = MediaProbeService.shared().prepareCaptured(candidate);
+      if (playback != null) usePlayback(request, playback);
+      return store.enqueue(
+          candidate.getIdentityKey(),
+          candidate.getType().name(),
+          DownloadFileName.label(candidate.getMetadata(), candidate.getUrl()),
+          android.net.Uri.parse(candidate.getUrl()).getHost(),
+          request);
+    } catch (Exception failed) {
+      return -1;
+    }
   }
 
   private static void usePlayback(JSONObject request, MediaProbeService.PlaybackPlan playback)

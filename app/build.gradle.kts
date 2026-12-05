@@ -18,8 +18,8 @@ android {
         applicationId = "com.adownloader.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 46
-        versionName = "0.8.16"
+        versionCode = 47
+        versionName = "0.9.0"
         buildConfigField("String", "GECKO_VERSION", "\"$geckoVersion\"")
         buildConfigField("String", "COMMIT_SHA", "\"$sourceCommit\"")
 
@@ -59,6 +59,13 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
+    // Video merge: media3 (Google, maintained, Apache-2.0). Muxer = MP4 writer with 64-bit offsets
+    // for lossless stream copy; Transformer + effects only for the compatibility (re-encode) merge.
+    val media3 = "1.11.1"
+    implementation("androidx.media3:media3-common:$media3")
+    implementation("androidx.media3:media3-muxer:$media3")
+    implementation("androidx.media3:media3-effect:$media3")
+    implementation("androidx.media3:media3-transformer:$media3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
     testImplementation("androidx.test:core:1.6.1")
