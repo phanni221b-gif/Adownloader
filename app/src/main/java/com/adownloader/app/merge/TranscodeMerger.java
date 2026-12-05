@@ -134,7 +134,7 @@ final class TranscodeMerger {
       JSONObject facts = new JSONObject();
       if (r != null)
         facts
-            .put("durationMs", r.durationUs / 1000)
+            .put("durationMs", r.durationMs)
             .put("fileSizeBytes", r.fileSizeBytes)
             .put("averageVideoBitrate", r.averageVideoBitrate)
             .put("averageAudioBitrate", r.averageAudioBitrate)
