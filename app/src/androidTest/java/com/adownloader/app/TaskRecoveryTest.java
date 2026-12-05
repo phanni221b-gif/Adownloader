@@ -145,7 +145,8 @@ public class TaskRecoveryTest {
             new TaskManager.BatchSource(3, "kill 3", candidate("/process/fail-once"), null));
     long[] id = {-1};
     CountDownLatch created = new CountDownLatch(1);
-    instrumentation.runOnMainSync(() -> tasks.createBatch("batch-kill", new JSONObject().put("save", "EACH"), sources, (task, q, d) -> {
+    JSONObject settings = new JSONObject().put("save", "EACH");
+    instrumentation.runOnMainSync(() -> tasks.createBatch("batch-kill", settings, sources, (task, q, d) -> {
       id[0] = task;
       created.countDown();
     }));

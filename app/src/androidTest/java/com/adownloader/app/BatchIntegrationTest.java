@@ -344,7 +344,8 @@ public class BatchIntegrationTest {
     for (MediaCandidate c : detector().snapshot()) sources.add(new TaskManager.BatchSource(n++, "pause " + n, detector().forDownload(c), null));
     CountDownLatch created = new CountDownLatch(1);
     long[] id = {-1};
-    app.runOnMainSync(() -> tasks.createBatch("pause", new JSONObject().put("save", "EACH"), sources, (task, q, d) -> {
+    JSONObject settings = new JSONObject().put("save", "EACH");
+    app.runOnMainSync(() -> tasks.createBatch("pause", settings, sources, (task, q, d) -> {
       id[0] = task;
       created.countDown();
     }));
