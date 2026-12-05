@@ -39,6 +39,7 @@ public class BatchIntegrationTest {
   private MainActivity activity;
   private int port;
   private volatile long slowClipMs, holdFirstUntilThirdBatch = -1;
+  private int parallelBefore = -1;
   private final List<String> requests = Collections.synchronizedList(new ArrayList<>());
 
   @Before
@@ -63,6 +64,7 @@ public class BatchIntegrationTest {
     if (activity != null) app.runOnMainSync(() -> activity.finish());
     TaskManager tasks = TaskManager.get(context);
     DownloadJobs jobs = DownloadJobs.get(context);
+    if (parallelBefore > 0) jobs.setParallelLimit(parallelBefore);
     for (TaskStore.Task t : tasks.store.tasks()) {
       for (TaskStore.Item i : tasks.store.items(t.id)) {
         if (t.kind == TaskStore.Kind.BATCH && i.job > 0) {
@@ -300,6 +302,10 @@ public class BatchIntegrationTest {
     launch("/page/9.html");
     TaskManager tasks = TaskManager.get(context);
     assertTrue(tasks.waitReady(30_000));
+    // Parallel downloads (the user setting defaults to one at a time, which finishes in queue order).
+    DownloadJobs downloads = DownloadJobs.get(context);
+    parallelBefore = downloads.parallelLimit();
+    downloads.setParallelLimit(DownloadJobs.MAX_PARALLEL);
     String[] pages = {"/page/1.html", "/page/2.html", "/page/blocked.html", "/page/3.html", "/page/media-blocked.html", "/page/empty.html", "/page/1.html"};
     List<TaskManager.BatchSource> sources = new ArrayList<>();
     for (int i = 0; i < pages.length; i++) sources.add(new TaskManager.BatchSource(i + 1, pages[i], null, base() + pages[i]));
