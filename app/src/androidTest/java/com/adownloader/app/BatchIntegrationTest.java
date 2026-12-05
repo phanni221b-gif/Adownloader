@@ -347,8 +347,16 @@ public class BatchIntegrationTest {
     assertEquals(TaskManager.NEEDS_DECISION, waiting.state);
 
     // Retrying never retries a server refusal; the page without video is checked again.
+    long emptyBefore = tasks.store.item(byNumber.get(6).id).updated;
+    Thread.sleep(5); // the retry's updates get a later timestamp
     tasks.retry(id, null);
-    waitFor("retry settles", 120_000, () -> TaskManager.NEEDS_DECISION.equals(tasks.store.task(id).state) && TaskManager.NO_MEDIA.equals(tasks.store.item(byNumber.get(6).id).state));
+    // retry() is asynchronous: wait until the empty page was really checked again, not for the
+    // state it already had before the retry ran.
+    waitFor("retry settles", 120_000, () -> {
+      TaskStore.Item empty = tasks.store.item(byNumber.get(6).id);
+      return empty.updated > emptyBefore && TaskManager.NO_MEDIA.equals(empty.state)
+          && TaskManager.NEEDS_DECISION.equals(tasks.store.task(id).state);
+    });
     assertEquals(TaskManager.BLOCKED, tasks.store.item(byNumber.get(3).id).state);
 
     tasks.decide(id, TaskManager.Decision.MERGE_WITHOUT_FAILED);
