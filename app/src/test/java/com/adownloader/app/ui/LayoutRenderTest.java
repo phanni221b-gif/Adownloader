@@ -110,7 +110,7 @@ public class LayoutRenderTest {
       Context context = themed(dark);
       View screen = LayoutInflater.from(context).inflate(R.layout.screen_settings, null);
       String[][] rows = {
-        {"setting_popups", "팝업 허용 사이트", "새 창을 열 수 있도록 허용한 사이트를 관리합니다"},
+        {"setting_popups", "팝업 허용·거부 사이트", "항상 허용하거나 항상 거부할 사이트를 추가하고 지웁니다"},
         {"setting_parallel_downloads", "동시 다운로드", "2개까지 함께 받기"},
         {"setting_background", "알림", "켜짐 · 앱을 닫아도 다운로드는 계속되고 진행 상황을 알려 줍니다"},
         {"setting_theme", "테마", "시스템 설정 따르기"},

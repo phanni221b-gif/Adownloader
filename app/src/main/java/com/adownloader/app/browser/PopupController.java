@@ -16,7 +16,7 @@ public final class PopupController implements AutoCloseable {
 
   private final Activity activity;
   private final Opener opener;
-  private final SharedPreferences prefs;
+  private final PopupPolicy policy;
   private boolean showing;
   private String lastRequest = "";
   private long lastShown;
@@ -24,11 +24,11 @@ public final class PopupController implements AutoCloseable {
   public PopupController(Activity activity, Opener opener) {
     this.activity = activity;
     this.opener = opener;
-    prefs = activity.getSharedPreferences("popup_policy", 0);
+    policy = new PopupPolicy(activity);
   }
 
   public void clearAllowed() {
-    prefs.edit().clear().apply();
+    policy.clear();
   }
 
   public void onPopupRequested(String url, String source) {
@@ -36,9 +36,12 @@ public final class PopupController implements AutoCloseable {
     Uri uri = Uri.parse(url);
     String scheme = uri.getScheme();
     boolean web = "https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme);
-    String origin = origin(source), target = web ? uri.getHost() : scheme;
+    String origin = PopupPolicy.origin(source), target = web ? uri.getHost() : scheme;
     if (!web && !Arrays.asList("intent", "market", "mailto", "tel", "sms").contains(scheme)) return;
-    if (web && !origin.isEmpty() && prefs.getBoolean(origin, false)) {
+    PopupPolicy.Rule rule = policy.rule(origin);
+    // "Always block": nothing opens and nothing is asked (new windows and external apps alike).
+    if (rule == PopupPolicy.Rule.BLOCK) return;
+    if (web && rule == PopupPolicy.Rule.ALLOW) {
       opener.open(url);
       return;
     }
@@ -59,9 +62,11 @@ public final class PopupController implements AutoCloseable {
             () -> open(url, web),
             web && !origin.isEmpty() ? "이 사이트에서 항상 허용" : null,
             () -> {
-              prefs.edit().putBoolean(origin, true).apply();
+              policy.set(origin, PopupPolicy.Rule.ALLOW);
               opener.open(url);
-            });
+            },
+            origin.isEmpty() ? null : "이 사이트에서 항상 거부",
+            () -> policy.set(origin, PopupPolicy.Rule.BLOCK));
     dialog = shown;
     shown.setOnDismissListener(
         d -> {
@@ -96,14 +101,4 @@ public final class PopupController implements AutoCloseable {
     }
   }
 
-  private String origin(String url) {
-    try {
-      URI u = URI.create(url);
-      return u.getHost() == null
-          ? ""
-          : u.getScheme() + "://" + u.getHost() + (u.getPort() < 0 ? "" : ":" + u.getPort());
-    } catch (Exception ignored) {
-      return "";
-    }
-  }
 }

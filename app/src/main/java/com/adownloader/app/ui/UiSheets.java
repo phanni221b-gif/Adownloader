@@ -170,6 +170,22 @@ public final class UiSheets {
       Runnable accepted,
       String extra,
       Runnable extraAction) {
+    return action(activity, icon, title, message, cancel, confirm, accepted, extra, extraAction, null, null);
+  }
+
+  /** As above, with a second extra choice under the first (for example "always block"). */
+  public static BottomSheetDialog action(
+      Activity activity,
+      int icon,
+      String title,
+      String message,
+      String cancel,
+      String confirm,
+      Runnable accepted,
+      String extra,
+      Runnable extraAction,
+      String extra2,
+      Runnable extra2Action) {
     View content = activity.getLayoutInflater().inflate(R.layout.sheet_action, null);
     ((android.widget.ImageView) content.findViewById(R.id.action_icon)).setImageResource(icon);
     ((TextView) content.findViewById(R.id.action_title)).setText(title);
@@ -196,6 +212,16 @@ public final class UiSheets {
           v -> {
             dialog.dismiss();
             if (extraAction != null) extraAction.run();
+          });
+    }
+    if (extra2 != null) {
+      MaterialButton second = content.findViewById(R.id.action_extra2);
+      second.setVisibility(View.VISIBLE);
+      second.setText(extra2);
+      second.setOnClickListener(
+          v -> {
+            dialog.dismiss();
+            if (extra2Action != null) extra2Action.run();
           });
     }
     return dialog;
