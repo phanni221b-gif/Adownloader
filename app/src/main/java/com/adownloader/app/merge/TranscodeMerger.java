@@ -23,8 +23,14 @@ import org.json.JSONObject;
  * H.264 video at the planned size (scaled to fit, aspect kept, letterboxed when needed) and AAC audio
  * at one sample rate and channel layout. Clips without audio get silence, so audio and video stay in
  * step across the whole timeline. Output goes through the in-app MP4 muxer (64-bit offsets).
+ *
+ * <p>The output is ordinary (SDR) H.264, so HDR inputs (10-bit, PQ/HLG, as phones record) are tone
+ * mapped to SDR. Tone mapping depends on the device's GPU and codecs, so it is tried in order: in
+ * OpenGL, then by the decoder, then (last resort, colours less faithful) reading HDR as SDR. Without
+ * HDR inputs nothing changes.
  */
-@OptIn(markerClass = UnstableApi.class)
+// ExperimentalApi: the last-resort HDR mode (interpret HDR as SDR), used only after tone mapping failed.
+@OptIn(markerClass = {UnstableApi.class, androidx.media3.common.util.ExperimentalApi.class})
 final class TranscodeMerger {
   interface Listener {
     void progress(int percent);
@@ -47,7 +53,95 @@ final class TranscodeMerger {
         plan.audio
             ? EditedMediaItemSequence.withAudioAndVideoFrom(items)
             : EditedMediaItemSequence.withVideoFrom(items);
-    Composition composition = new Composition.Builder(sequence).build();
+    int hdrClips = 0;
+    for (ClipInfo c : clips) if (hdr(c)) hdrClips++;
+    int[] modes =
+        hdrClips == 0
+            ? new int[] {Composition.HDR_MODE_KEEP_HDR}
+            : new int[] {
+              Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL,
+              Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC,
+              Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR
+            };
+    org.json.JSONArray attempts = new org.json.JSONArray();
+    for (int m = 0; m < modes.length; m++) {
+      Composition composition = new Composition.Builder(sequence).setHdrMode(modes[m]).build();
+      try {
+        JSONObject facts = export(context, composition, output, control, listener);
+        attempts.put(new JSONObject().put("hdrMode", hdrModeName(modes[m])).put("result", "OK"));
+        return facts.put("hdrClips", hdrClips).put("hdrMode", hdrModeName(modes[m])).put("hdrAttempts", attempts);
+      } catch (MergeException failed) {
+        attempts.put(new JSONObject().put("hdrMode", hdrModeName(modes[m])).put("result", failed.code));
+        boolean last = m == modes.length - 1;
+        // Only a video processing problem is worth another way; space, cancel and the rest are not.
+        if (last || !retryable(failed.code)) {
+          // The usual reason every way fails: this device has no decoder for a 10-bit clip (many
+          // phones decode their own 10-bit HEVC but not, say, 10-bit H.264). Name those clips.
+          List<Integer> missing = undecodable(clips);
+          if (!missing.isEmpty() && (failed.code.contains("DECODING") || failed.code.contains("DECODER"))) {
+            StringBuilder numbers = new StringBuilder();
+            for (int n : missing) numbers.append(numbers.length() == 0 ? "" : "_").append(n);
+            throw new MergeException(MergeException.Stage.MERGE, "HDR_DECODER_UNAVAILABLE_CLIPS_" + numbers, failed);
+          }
+          if (hdrClips > 0) throw new MergeException(MergeException.Stage.MERGE, failed.code + (attempts.length() > 1 ? "_AFTER_" + attempts.length() + "_HDR_MODES" : ""), failed);
+          throw failed;
+        }
+        //noinspection ResultOfMethodCallIgnored
+        output.delete();
+      }
+    }
+    throw new IllegalStateException("unreachable");
+  }
+
+  static boolean hdr(ClipInfo clip) {
+    return clip.pixelFormat != null && clip.pixelFormat.contains("HDR");
+  }
+
+  /** 1-based numbers of 10-bit / HDR clips no decoder on this device declares support for. */
+  static List<Integer> undecodable(List<ClipInfo> clips) {
+    List<Integer> out = new ArrayList<>();
+    android.media.MediaCodecList codecs = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+    for (int i = 0; i < clips.size(); i++) {
+      ClipInfo c = clips.get(i);
+      if (c.pixelFormat == null || !(c.pixelFormat.contains("HDR") || c.pixelFormat.contains("yuv420p10"))) continue;
+      if (c.videoMime == null || c.videoMime.isEmpty() || c.width <= 0 || c.height <= 0) continue;
+      android.media.MediaFormat format = android.media.MediaFormat.createVideoFormat(c.videoMime, c.width, c.height);
+      for (String part : c.pixelFormat.split(","))
+        if (part.startsWith("profile="))
+          try {
+            format.setInteger(android.media.MediaFormat.KEY_PROFILE, Integer.parseInt(part.substring(8)));
+          } catch (NumberFormatException ignored) {
+          }
+      if (codecs.findDecoderForFormat(format) == null) out.add(i + 1);
+    }
+    return out;
+  }
+
+  private static boolean retryable(String code) {
+    return code.startsWith("TRANSCODE_ERROR_CODE_VIDEO_FRAME_PROCESSING")
+        || code.startsWith("TRANSCODE_ERROR_CODE_DECODING")
+        || code.startsWith("TRANSCODE_ERROR_CODE_DECODER")
+        || code.startsWith("TRANSCODE_ERROR_CODE_ENCODING")
+        || code.startsWith("TRANSCODE_ERROR_CODE_ENCODER")
+        || code.startsWith("TRANSCODE_ERROR_CODE_HDR");
+  }
+
+  private static String hdrModeName(int mode) {
+    switch (mode) {
+      case Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL:
+        return "TONE_MAP_OPEN_GL";
+      case Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC:
+        return "TONE_MAP_MEDIACODEC";
+      case Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR:
+        return "INTERPRET_HDR_AS_SDR";
+      default:
+        return "KEEP";
+    }
+  }
+
+  private static JSONObject export(
+      Context context, Composition composition, File output, TransferControl control, Listener listener)
+      throws Exception {
     HandlerThread thread = new HandlerThread("merge-transcode");
     thread.start();
     Handler handler = new Handler(thread.getLooper());
