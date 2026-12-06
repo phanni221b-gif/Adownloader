@@ -314,6 +314,18 @@ public final class MainActivity extends AppCompatActivity
               public void batch(java.util.List<MediaCandidate> items, java.util.List<String> labels) {
                 startBatch(items, labels);
               }
+
+              @Override
+              public boolean collecting() {
+                return PageCollector.isOpen();
+              }
+
+              @Override
+              public void collect(MediaCandidate item, String title) {
+                // The entry's latest request context, exactly as its own download button uses.
+                MediaCandidate current = detector.latest(item.getIdentityKey());
+                pageCollector.addVideo(detector.forDownload(current == null ? item : current), title);
+              }
             },
             new MediaSheetController.Page() {
               @Override
@@ -371,13 +383,8 @@ public final class MainActivity extends AppCompatActivity
               }
 
               @Override
-              public MediaCandidate currentVideo() {
-                if (detector == null) return null;
-                MediaCandidate chosen =
-                    com.adownloader.app.batch.PageResolver.choose(detector.snapshot());
-                if (chosen == null) return null;
-                MediaCandidate latest = detector.latest(chosen.getIdentityKey());
-                return detector.forDownload(latest == null ? chosen : latest);
+              public void openMediaList() {
+                mediaSheet.show(detector.snapshot());
               }
 
               @Override

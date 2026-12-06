@@ -115,7 +115,8 @@ public final class MergeSheet {
       mode = id == R.id.merge_mode_lossless ? MergePlanner.Mode.LOSSLESS : id == R.id.merge_mode_compatible ? MergePlanner.Mode.COMPATIBLE : MergePlanner.Mode.AUTO;
       replan();
     });
-    ((EditText) content.findViewById(R.id.merge_name)).setText(MergeEngine.fileName("").replace(".mp4", ""));
+    autoName = firstClipName();
+    ((EditText) content.findViewById(R.id.merge_name)).setText(autoName);
     content.findViewById(R.id.merge_destination_change).setOnClickListener(this::chooseFolder);
     MaterialSwitch delete = content.findViewById(R.id.merge_delete_sources);
     delete.setOnCheckedChangeListener((b, on) -> {
@@ -208,9 +209,24 @@ public final class MergeSheet {
     refresh();
   }
 
+  // The default name: the first clip's title. It follows the order until the user types a name.
+  private String autoName = "";
+
+  private String firstClipName() {
+    String name = clips.isEmpty() ? "" : clips.get(0).name;
+    int dot = name.lastIndexOf('.');
+    if (dot > 0) name = name.substring(0, dot);
+    return name.isBlank() ? MergeEngine.fileName("").replace(".mp4", "") : name;
+  }
+
   private void refresh() {
     if (content == null) return;
     adapter.notifyDataSetChanged();
+    EditText nameField = content.findViewById(R.id.merge_name);
+    if (nameField.getText().toString().equals(autoName)) {
+      autoName = firstClipName();
+      if (!nameField.getText().toString().equals(autoName)) nameField.setText(autoName);
+    }
     long total = 0;
     for (Clip c : clips) total += Math.max(0, c.durationMs);
     String size =

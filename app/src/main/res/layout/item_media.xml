@@ -9,6 +9,7 @@
     <TextView android:id="@+id/media_url" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:textAppearance="@style/UiBody" android:textIsSelectable="true" android:visibility="gone" />
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="end">
         <com.google.android.material.button.MaterialButton android:id="@+id/media_details" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="상세정보" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/media_collect" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginEnd="8dp" android:insetTop="0dp" android:insetBottom="0dp" android:text="모음에 추가" android:visibility="gone" />
         <com.google.android.material.button.MaterialButton android:id="@+id/media_download" style="@style/UiAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="다운로드" app:icon="@drawable/ic_download" />
     </LinearLayout>
     <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginTop="12dp" android:background="@color/outline" />

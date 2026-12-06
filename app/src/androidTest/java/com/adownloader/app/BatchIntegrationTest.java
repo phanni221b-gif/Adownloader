@@ -316,19 +316,33 @@ public class BatchIntegrationTest {
     return false;
   }
 
+  /** In the open media list, "모음에 추가" on the only entry; the list is then closed. */
+  private void collectFromMediaList(UiDevice device, int expected) throws Exception {
+    device.findObject(By.res("com.adownloader.app", "batch_collect_add")).click();
+    UiObject2 collect = device.wait(Until.findObject(By.res("com.adownloader.app", "media_collect")), 10_000);
+    assertNotNull("media list offers 모음에 추가 while collecting", collect);
+    assertNotNull("download button stays next to it", device.findObject(By.res("com.adownloader.app", "media_download")));
+    collect.click();
+    waitFor("video " + expected + " collected", 10_000, () -> com.adownloader.app.batch.PageCollection.shared().size() == expected);
+    device.pressBack();
+    device.wait(Until.gone(By.res("com.adownloader.app", "media_collect")), 5_000);
+  }
+
   /**
    * Browser menu → "여러 페이지 일괄 다운로드" opens a panel beside the page (the page shrinks, it is not
-   * covered); "현재 페이지 추가" on two pages keeps each page's own detected video; start → setup →
-   * the batch downloads exactly those two videos, in the order they were added.
+   * covered); on each page the media list's "모음에 추가" picks the exact video; start → setup → the
+   * batch downloads exactly those videos in the order added, and the merged video is named after
+   * the first one.
    */
   @Test
-  public void collectingPagesWhileBrowsingKeepsEachPagesOwnVideo() throws Exception {
+  public void collectingVideosWhileBrowsingKeepsThePickedVideosAndNamesTheMergeAfterTheFirst() throws Exception {
     com.adownloader.app.batch.PageCollection.shared().clear();
     launch("/page/1.html");
     TaskManager tasks = TaskManager.get(context);
     assertTrue(tasks.waitReady(30_000));
     UiDevice device = UiDevice.getInstance(app);
     waitFor("page 1 video detected", 30_000, () -> detected("/clip/1.mp4"));
+    assertNull("no 모음에 추가 before collecting", device.findObject(By.res("com.adownloader.app", "media_collect")));
     int[] before = new int[2];
     app.runOnMainSync(() -> {
       android.view.View g = activity.findViewById(R.id.gecko_host);
@@ -339,8 +353,7 @@ public class BatchIntegrationTest {
     UiObject2 item = device.wait(Until.findObject(By.text("여러 페이지 일괄 다운로드")), 10_000);
     assertNotNull(item);
     item.click();
-    UiObject2 add = device.wait(Until.findObject(By.res("com.adownloader.app", "batch_collect_add")), 10_000);
-    assertNotNull("collection panel opens", add);
+    assertNotNull("collection panel opens", device.wait(Until.findObject(By.res("com.adownloader.app", "batch_collect_panel")), 10_000));
     device.waitForIdle();
     int[] after = new int[2];
     app.runOnMainSync(() -> {
@@ -350,16 +363,13 @@ public class BatchIntegrationTest {
     });
     Log.i(TAG, "collector page before=" + Arrays.toString(before) + " after=" + Arrays.toString(after));
     assertTrue("the page makes room for the panel", after[0] < before[0] || after[1] < before[1]);
-    add.click();
-    waitFor("page 1 collected", 10_000, () -> com.adownloader.app.batch.PageCollection.shared().size() == 1);
+    collectFromMediaList(device, 1);
     var f = MainActivity.class.getDeclaredField("browser");
     f.setAccessible(true);
     BrowserSessionManager browser = (BrowserSessionManager) f.get(activity);
     app.runOnMainSync(() -> browser.load(base() + "/page/2.html"));
     waitFor("page 2 video detected", 30_000, () -> detected("/clip/2.mp4") && !detected("/clip/1.mp4"));
-    Thread.sleep(500);
-    device.findObject(By.res("com.adownloader.app", "batch_collect_add")).click();
-    waitFor("page 2 collected", 10_000, () -> com.adownloader.app.batch.PageCollection.shared().size() == 2);
+    collectFromMediaList(device, 2);
     List<com.adownloader.app.batch.PageCollection.Page> collected = com.adownloader.app.batch.PageCollection.shared().pages();
     assertTrue(collected.get(0).video.getUrl().endsWith("/clip/1.mp4"));
     assertTrue(collected.get(1).video.getUrl().endsWith("/clip/2.mp4"));
@@ -367,22 +377,28 @@ public class BatchIntegrationTest {
     UiObject2 start = device.wait(Until.findObject(By.res("com.adownloader.app", "batch_start_button")), 10_000);
     assertNotNull("batch setup opens", start);
     assertTrue(device.findObject(By.res("com.adownloader.app", "batch_summary")).getText().contains("전체 2개"));
-    start.click();
+    device.findObject(By.text("개별 + 병합 모두")).click();
+    device.findObject(By.res("com.adownloader.app", "batch_start_button")).click();
     waitFor("batch created", 15_000, () -> newestBatch(tasks) != null);
     long id = newestBatch(tasks).id;
-    waitFor("batch downloaded", 120_000, () -> {
+    waitFor("batch downloaded and merged", 180_000, () -> {
       String s = tasks.store.task(id).state;
       return TaskManager.COMPLETED.equals(s) || TaskManager.COMPLETED_WITH_FAILURES.equals(s) || TaskManager.NEEDS_DECISION.equals(s) || TaskManager.MERGE_FAILED.equals(s);
     });
     Log.i(TAG, "collector " + facts(tasks, id));
+    assertEquals(TaskManager.COMPLETED, tasks.store.task(id).state);
     List<TaskStore.Item> items = tasks.store.items(id);
     assertEquals(2, items.size());
     for (TaskStore.Item i : items) assertEquals(TaskManager.DONE, i.state);
-    assertEquals("each page's own video, in the order added", List.of(1, 2), List.of(colours(Uri.parse(items.get(0).uri), 1).get(0), colours(Uri.parse(items.get(1).uri), 1).get(0)));
+    assertEquals("the picked videos, in the order added", List.of(1, 2), List.of(colours(Uri.parse(items.get(0).uri), 1).get(0), colours(Uri.parse(items.get(1).uri), 1).get(0)));
     assertEquals("MULTI_PAGE", tasks.store.task(id).settings.optString("kind"));
+    TaskStore.Task merge = child(tasks, id);
+    assertNotNull(merge);
+    Log.i(TAG, "collector merge name=" + merge.settings.optString("name") + " first=" + items.get(0).label);
+    assertEquals("merged video named after the first video", items.get(0).label, merge.settings.optString("name"));
+    assertEquals(List.of(1, 2), colours(Uri.parse(merge.settings.getString("output")), 2));
     assertNull("panel closed after starting", device.findObject(By.res("com.adownloader.app", "batch_collect_panel")));
   }
-
   /**
    * Two pages whose videos have different addresses but identical bytes (like a clip every page of a
    * site plays): the batch keeps that content once and the merge holds each different video once,

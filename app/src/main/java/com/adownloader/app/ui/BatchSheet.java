@@ -187,8 +187,7 @@ public final class BatchSheet {
       settings
           .put("save", save.name())
           .put("sort", sort.name())
-          .put("mergeMode", mode.name())
-          .put("mergeName", title);
+          .put("mergeMode", mode.name());
     } catch (Exception ignored) {
     }
     dialog.dismiss();

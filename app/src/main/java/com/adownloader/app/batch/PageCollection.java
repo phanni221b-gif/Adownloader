@@ -4,18 +4,16 @@ import com.adownloader.app.MediaCandidate;
 import java.util.*;
 
 /**
- * Pages gathered while browsing for one multi-page batch, in the order they were added. A page added
- * from the open tab keeps the video detected there (the one the user saw or played), so it downloads
- * exactly like the tab's own download button; a page known only by address is opened and resolved
- * later. Kept for the app process (it survives rotation and folding, not the app being closed).
+ * Videos gathered while browsing for one multi-page batch, in the order they were added: each one
+ * picked in a page's media list (downloads exactly like that list's own download button), or a page
+ * known only by address, opened and resolved later. Kept for the app process (it survives rotation
+ * and folding, not the app being closed).
  */
 public final class PageCollection {
   public enum Added {
     ADDED,
-    /** The page was already in the list; its video is now the one detected on it. */
-    UPDATED,
     DUPLICATE,
-    /** The video detected on this page is the one already collected for another page. */
+    /** This video is already in the list (for another page or the same one). */
     SAME_VIDEO,
     INVALID
   }
@@ -50,31 +48,28 @@ public final class PageCollection {
     return add(url, title, null);
   }
 
+  /**
+   * Adds a video chosen in the media list (several videos of one page are fine), or, with no video,
+   * a page address resolved later. The same video, or the same address-only page, is added once.
+   */
   public synchronized Added add(String url, String title, MediaCandidate video) {
     sameAs = -1;
     List<String> valid = BatchPlan.pageUrls(url);
     if (valid.size() != 1) return Added.INVALID;
     String clean = valid.get(0);
     String key = BatchPlan.pageKey(clean);
-    int existing = -1;
-    for (int i = 0; i < pages.size(); i++) if (BatchPlan.pageKey(pages.get(i).url).equals(key)) existing = i;
-    if (video != null)
-      for (int i = 0; i < pages.size(); i++) {
-        MediaCandidate other = pages.get(i).video;
-        if (i != existing && other != null && other.getIdentityKey().equals(video.getIdentityKey())) {
-          sameAs = i;
-          return Added.SAME_VIDEO;
-        }
+    for (int i = 0; i < pages.size(); i++) {
+      Page p = pages.get(i);
+      boolean same =
+          video != null
+              ? p.video != null && p.video.getIdentityKey().equals(video.getIdentityKey())
+              : p.video == null && BatchPlan.pageKey(p.url).equals(key);
+      if (same) {
+        sameAs = i;
+        return video != null ? Added.SAME_VIDEO : Added.DUPLICATE;
       }
-    String name = title == null ? "" : title.trim();
-    if (existing >= 0) {
-      Page old = pages.get(existing);
-      if (video == null || (old.video != null && old.video.getIdentityKey().equals(video.getIdentityKey())))
-        return Added.DUPLICATE;
-      pages.set(existing, new Page(old.url, name.isEmpty() ? old.title : name, video));
-      return Added.UPDATED;
     }
-    pages.add(new Page(clean, name, video));
+    pages.add(new Page(clean, title == null ? "" : title.trim(), video));
     return Added.ADDED;
   }
 

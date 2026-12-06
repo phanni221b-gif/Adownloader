@@ -11,8 +11,9 @@ import com.google.android.material.button.MaterialButton;
 import java.util.*;
 
 /**
- * A panel beside the browser for building a multi-page batch while browsing: "현재 페이지 추가" adds
- * the open page, addresses can also be pasted, and "일괄 다운로드 시작" opens the usual batch setup.
+ * A panel beside the browser for building a multi-page batch while browsing: while it is open, each
+ * entry of a page's media list has "모음에 추가" next to its download button, so the user picks the
+ * exact video; addresses can also be pasted; "일괄 다운로드 시작" opens the usual batch setup.
  * On wide screens (folds, tablets, landscape) it docks on the right and the page narrows; on narrow
  * screens it docks at the bottom and the page gets shorter. The page stays usable either way.
  */
@@ -23,8 +24,8 @@ public final class PageCollector {
 
     String title();
 
-    /** The video the open tab would download (the one seen playing first), or null. */
-    com.adownloader.app.MediaCandidate currentVideo();
+    /** Opens the open tab's media list (where "모음에 추가" is). */
+    void openMediaList();
 
     void notice(String text);
   }
@@ -147,8 +148,8 @@ public final class PageCollector {
     root.addView(header);
 
     LinearLayout actions = new LinearLayout(activity);
-    MaterialButton add = button("현재 페이지 추가", R.id.batch_collect_add, true);
-    add.setOnClickListener(v -> addCurrent());
+    MaterialButton add = button("미디어 목록 열기", R.id.batch_collect_add, true);
+    add.setOnClickListener(v -> host.openMediaList());
     MaterialButton paste = button("주소 입력", R.id.batch_collect_paste, false);
     paste.setOnClickListener(
         v ->
@@ -210,34 +211,20 @@ public final class PageCollector {
     return b;
   }
 
-  private void addCurrent() {
-    String url = host.url();
-    com.adownloader.app.MediaCandidate video = host.currentVideo();
-    switch (pages.add(url, host.title(), video)) {
+  /** A video picked with "모음에 추가" in the media list of the open page. */
+  public void addVideo(com.adownloader.app.MediaCandidate video, String title) {
+    switch (pages.add(host.url(), title, video)) {
       case ADDED:
-        host.notice(
-            pages.size()
-                + "번째 페이지로 추가했습니다."
-                + (video == null ? " 영상이 아직 감지되지 않아 시작할 때 페이지를 열어 찾습니다." : ""));
-        break;
-      case UPDATED:
-        host.notice((pages.sameAs() + 1) + "번 페이지의 영상을 지금 감지된 영상으로 바꿨습니다.");
+        host.notice(pages.size() + "번으로 모음에 추가했습니다.");
         break;
       case SAME_VIDEO:
-        host.notice(
-            "이 페이지에서 감지된 영상이 "
-                + (pages.sameAs() + 1)
-                + "번 페이지와 같습니다. 원하는 영상을 재생한 뒤 다시 추가하세요.");
-        break;
-      case DUPLICATE:
-        host.notice("이미 추가된 페이지입니다.");
+        host.notice("이미 " + (pages.sameAs() + 1) + "번으로 추가된 영상입니다.");
         break;
       default:
-        host.notice("http:// 또는 https:// 페이지만 추가할 수 있습니다.");
+        host.notice("http:// 또는 https:// 페이지의 영상만 추가할 수 있습니다.");
     }
-    render();
+    if (open) show();
   }
-
   private void render() {
     if (panel == null) return;
     List<PageCollection.Page> all = pages.pages();
@@ -247,7 +234,7 @@ public final class PageCollector {
     list.removeAllViews();
     if (all.isEmpty()) {
       TextView empty = new TextView(activity);
-      empty.setText("다운로드할 영상 페이지로 이동한 뒤 \"현재 페이지 추가\"를 누르세요. 추가한 순서가 기본 번호가 됩니다.");
+      empty.setText("영상 페이지에서 미디어 목록을 열고, 받을 영상의 \"모음에 추가\"를 누르세요. 추가한 순서가 기본 번호가 됩니다.");
       empty.setTextAppearance(R.style.UiBody);
       empty.setPadding(0, dp(8), 0, dp(8));
       list.addView(empty);
@@ -262,7 +249,7 @@ public final class PageCollector {
       TextView text = new TextView(activity);
       String host = android.net.Uri.parse(p.url).getHost();
       text.setText(
-          "#" + (i + 1) + "  " + p.label() + "\n" + (p.video != null ? "영상 감지됨" : "주소만 · 시작 후 페이지에서 찾기") + (host == null ? "" : " · " + host));
+          "#" + (i + 1) + "  " + p.label() + "\n" + (p.video != null ? "영상 선택됨" : "주소만 · 시작 후 페이지에서 찾기") + (host == null ? "" : " · " + host));
       text.setTextAppearance(R.style.UiBody);
       text.setTextColor(activity.getColor(R.color.ink));
       text.setMaxLines(2);

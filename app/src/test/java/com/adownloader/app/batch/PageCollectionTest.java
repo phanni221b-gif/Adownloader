@@ -33,15 +33,18 @@ public class PageCollectionTest {
   }
 
   @Test
-  public void samePageIsNotAddedTwiceButItsVideoCanBeUpdated() {
+  public void severalVideosOfOnePageButEachVideoAndAddressOnce() {
     PageCollection c = new PageCollection();
     String p = "https://site.test/watch/7";
     assertEquals(PageCollection.Added.ADDED, c.add(p, "", null));
     assertEquals(PageCollection.Added.DUPLICATE, c.add(p + "#t=3", "", null));
-    assertEquals(PageCollection.Added.UPDATED, c.add(p, "Seven", video("https://cdn.test/7.mp4", p)));
-    assertEquals(PageCollection.Added.DUPLICATE, c.add(p, "", video("https://cdn.test/7.mp4", p)));
-    assertEquals(1, c.size());
-    assertEquals("Seven", c.pages().get(0).label());
+    // A page whose episodes switch without a new address: each picked video is its own entry.
+    assertEquals(PageCollection.Added.ADDED, c.add(p, "Seven A", video("https://cdn.test/7a.mp4", p)));
+    assertEquals(PageCollection.Added.ADDED, c.add(p, "Seven B", video("https://cdn.test/7b.mp4", p)));
+    assertEquals(PageCollection.Added.SAME_VIDEO, c.add(p, "", video("https://cdn.test/7a.mp4", p)));
+    assertEquals(1, c.sameAs());
+    assertEquals(3, c.size());
+    assertEquals("Seven B", c.pages().get(2).label());
   }
 
   @Test

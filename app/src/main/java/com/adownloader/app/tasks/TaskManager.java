@@ -591,7 +591,8 @@ public final class TaskManager {
       JSONObject settings =
           new JSONObject()
               .put("mode", s.optString("mergeMode", MergePlanner.Mode.AUTO.name()))
-              .put("name", s.optString("mergeName", t.title))
+              // Named after the first video that goes into it (the first in the chosen order).
+              .put("name", s.optString("mergeName", sources.get(0).label.isBlank() ? t.title : sources.get(0).label))
               .put("relativePath", s.optString("relativePath", "Movies/Adownloader/"))
               // "Merged only": the parts are removed, but only after the merged file is verified.
               .put("deleteSources", save == BatchPlan.Save.MERGED);
