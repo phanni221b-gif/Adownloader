@@ -233,6 +233,71 @@ public class BatchIntegrationTest {
     return new JSONObject().put("state", t.state).put("phase", t.phase).put("percent", t.percent).put("items", items);
   }
 
+  /** Where the address sheet, its "다음" button and the keyboard are on screen. */
+  private int[] sheetGeometry(com.google.android.material.bottomsheet.BottomSheetDialog d) {
+    int[] out = new int[4];
+    app.runOnMainSync(
+        () -> {
+          android.view.View sheet = d.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+          android.view.View next = d.findViewById(R.id.batch_pages_next);
+          android.view.View root = sheet.getRootView();
+          int[] at = new int[2];
+          sheet.getLocationOnScreen(at);
+          out[0] = at[1];
+          next.getLocationOnScreen(at);
+          out[1] = at[1] + next.getHeight();
+          android.view.WindowInsets insets = root.getRootWindowInsets();
+          boolean keyboard = insets != null && insets.isVisible(android.view.WindowInsets.Type.ime());
+          root.getLocationOnScreen(at);
+          out[2] = keyboard ? at[1] + root.getHeight() - insets.getInsets(android.view.WindowInsets.Type.ime()).bottom : -1;
+          out[3] = keyboard ? 1 : 0;
+        });
+    return out;
+  }
+
+  /**
+   * The multi-page address sheet with the keyboard open: typing addresses and pressing Enter keeps
+   * the sheet where it is and the "다음" button above the keyboard (it used to slide down behind it).
+   */
+  @Test
+  public void pageAddressSheetStaysAboveTheKeyboardWhileTypingNewLines() throws Exception {
+    // Show the on-screen keyboard even when the emulator reports a hardware keyboard.
+    app.getUiAutomation().executeShellCommand("settings put secure show_ime_with_hard_keyboard 1").close();
+    launch("/page/9.html");
+    UiDevice device = UiDevice.getInstance(app);
+    device.waitForIdle();
+    com.google.android.material.bottomsheet.BottomSheetDialog[] dialog = {null};
+    app.runOnMainSync(() -> dialog[0] = com.adownloader.app.ui.BatchSheet.askPages(activity, s -> {}));
+    UiObject2 field = device.wait(Until.findObject(By.res("com.adownloader.app", "batch_pages_input")), 10_000);
+    assertNotNull(field);
+    field.click();
+    android.widget.EditText input = dialog[0].findViewById(R.id.batch_pages_input);
+    app.runOnMainSync(() -> {
+      input.requestFocus();
+      input.getWindowInsetsController().show(android.view.WindowInsets.Type.ime());
+    });
+    waitFor("keyboard shown", 15_000, () -> sheetGeometry(dialog[0])[3] == 1);
+    Thread.sleep(1000); // let the sheet settle with the keyboard open
+    int[] before = sheetGeometry(dialog[0]);
+    Log.i(TAG, "address-sheet before sheetTop=" + before[0] + " nextBottom=" + before[1] + " keyboardTop=" + before[2]);
+    assertTrue("다음 above the keyboard before typing", before[1] <= before[2]);
+    for (int i = 1; i <= 8; i++) {
+      int n = i;
+      app.runOnMainSync(() -> input.append("https://example.com/video.php?slug=%EB%84%A3%EC%96%B4&fid=42887&ep=" + n));
+      device.pressEnter();
+      device.waitForIdle();
+      Thread.sleep(300);
+      int[] now = sheetGeometry(dialog[0]);
+      Log.i(TAG, "address-sheet line " + n + " sheetTop=" + now[0] + " nextBottom=" + now[1] + " keyboardTop=" + now[2]);
+      assertEquals("keyboard still open after line " + n, 1, now[3]);
+      assertTrue("sheet did not slide down after line " + n + ": " + before[0] + " → " + now[0], now[0] <= before[0] + 4);
+      assertTrue("다음 above the keyboard after line " + n, now[1] <= now[2]);
+    }
+    String text = input.getText().toString();
+    assertEquals("Enter typed a new line each time", 8, text.split("\n", -1).length - 1);
+    app.runOnMainSync(() -> dialog[0].dismiss());
+  }
+
   /** Download popup → batch button → batch setup → start: downloads, then merges in the chosen order. */
   @Test
   public void singlePageBatchFromTheMediaListKeepsPartsAndMergesInTheChosenOrder() throws Exception {

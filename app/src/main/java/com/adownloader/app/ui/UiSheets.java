@@ -53,8 +53,18 @@ public final class UiSheets {
           if (sheet == null) return;
           android.graphics.Rect visible = new android.graphics.Rect();
           sheet.getWindowVisibleDisplayFrame(visible);
+          // The keyboard is already handled as bottom padding inside the sheet, which stays anchored
+          // to the bottom of the window. The visible frame shrinks while the keyboard is open, so add
+          // the keyboard back: otherwise the first relayout after it opens (a typed newline, say)
+          // caps the sheet at the shrunken height and slides it down behind the keyboard.
+          int keyboard = 0;
+          WindowInsets rootInsets = sheet.getRootWindowInsets();
+          if (rootInsets != null && rootInsets.isVisible(WindowInsets.Type.ime()))
+            keyboard = rootInsets.getInsets(WindowInsets.Type.ime()).bottom;
           int height =
-              Math.min(bounds.height(), visible.bottom > 0 ? visible.bottom : bounds.height());
+              Math.min(
+                  bounds.height(),
+                  visible.bottom > 0 ? visible.bottom + keyboard : bounds.height());
           android.graphics.Rect pane =
               FoldLayoutController.sheetPane(activity, bounds.width(), height);
           String key =

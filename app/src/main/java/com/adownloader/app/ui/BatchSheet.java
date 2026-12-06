@@ -262,7 +262,7 @@ public final class BatchSheet {
   }
 
   /** Address input for a batch over several pages (one address per line). */
-  public static void askPages(Activity activity, java.util.function.Consumer<String> notice) {
+  public static BottomSheetDialog askPages(Activity activity, java.util.function.Consumer<String> notice) {
     LinearLayout root = new LinearLayout(activity);
     root.setOrientation(LinearLayout.VERTICAL);
     int pad = UiSheets.dp(activity, 24);
@@ -278,8 +278,11 @@ public final class BatchSheet {
     root.addView(help);
     EditText input = new EditText(activity);
     input.setId(R.id.batch_pages_input);
-    input.setMinLines(5);
-    input.setMaxLines(12);
+    // A fixed height that scrolls inside: each typed line keeps the sheet and the "다음" button where
+    // they are, above the keyboard, instead of growing the sheet one line at a time.
+    input.setLines(5);
+    input.setVerticalScrollBarEnabled(true);
+    input.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
     input.setGravity(Gravity.TOP);
     input.setHint("https://example.com/video/1\nhttps://example.com/video/2");
     input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_VARIATION_URI);
@@ -302,5 +305,6 @@ public final class BatchSheet {
           for (String url : urls) sources.add(new Source(BatchPlan.pageLabel(url), null, url, android.net.Uri.parse(url).getHost()));
           show(activity, "여러 페이지 " + urls.size() + "개", sources, notice);
         });
+    return d;
   }
 }
