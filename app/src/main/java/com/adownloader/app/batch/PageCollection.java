@@ -110,6 +110,12 @@ public final class PageCollection {
     return Added.ADDED;
   }
 
+  /** True when this video (by identity) is already in the list. */
+  public synchronized boolean contains(MediaCandidate video) {
+    for (Page p : pages) if (p.video != null && p.video.getIdentityKey().equals(video.getIdentityKey())) return true;
+    return false;
+  }
+
   /** For SAME_VIDEO / DUPLICATE results: the 0-based position of the entry it matched, else -1. */
   public synchronized int sameAs() {
     return sameAs;

@@ -67,6 +67,9 @@ public class BatchIntegrationTest {
     var open = com.adownloader.app.ui.PageCollector.class.getDeclaredField("open");
     open.setAccessible(true);
     open.setBoolean(null, false);
+    var offered = com.adownloader.app.ui.PageCollector.class.getDeclaredField("offered");
+    offered.setAccessible(true);
+    ((Set<?>) offered.get(null)).clear();
     TaskManager tasks = TaskManager.get(context);
     DownloadJobs jobs = DownloadJobs.get(context);
     if (parallelBefore > 0) jobs.setParallelLimit(parallelBefore);
@@ -330,7 +333,8 @@ public class BatchIntegrationTest {
 
   /**
    * Browser menu → "여러 페이지 일괄 다운로드" opens a panel beside the page (the page shrinks, it is not
-   * covered); on each page the media list's "모음에 추가" picks the exact video; start → setup → the
+   * covered); the media list's "모음에 추가" picks the exact video, and a video detected later is
+   * offered in a popup ("추가" adds it, "취소" does not, and it is not offered twice); start → setup → the
    * batch downloads exactly those videos in the order added, and the merged video is named after
    * the first one.
    */
@@ -377,9 +381,23 @@ public class BatchIntegrationTest {
     var f = MainActivity.class.getDeclaredField("browser");
     f.setAccessible(true);
     BrowserSessionManager browser = (BrowserSessionManager) f.get(activity);
+    // A new video while collecting: a popup offers it; "추가" puts it in the list.
     app.runOnMainSync(() -> browser.load(base() + "/page/2.html"));
     waitFor("page 2 video detected", 30_000, () -> detected("/clip/2.mp4") && !detected("/clip/1.mp4"));
-    collectFromMediaList(device, 2);
+    UiObject2 addButton = device.wait(Until.findObject(By.text("추가")), 15_000);
+    assertNotNull("popup offers the new video", addButton);
+    assertTrue(device.hasObject(By.text("새 영상이 감지되었습니다")));
+    addButton.click();
+    waitFor("video 2 collected from the popup", 10_000, () -> com.adownloader.app.batch.PageCollection.shared().size() == 2);
+    // "취소" leaves the list as it is, and the same video is not offered again.
+    app.runOnMainSync(() -> browser.load(base() + "/page/3.html"));
+    waitFor("page 3 video detected", 30_000, () -> detected("/clip/3.mp4"));
+    UiObject2 cancelButton = device.wait(Until.findObject(By.text("취소")), 15_000);
+    assertNotNull("popup offers the next new video", cancelButton);
+    cancelButton.click();
+    Thread.sleep(2_500);
+    assertEquals(2, com.adownloader.app.batch.PageCollection.shared().size());
+    assertFalse("not offered twice", device.hasObject(By.text("새 영상이 감지되었습니다")));
     List<com.adownloader.app.batch.PageCollection.Page> collected = com.adownloader.app.batch.PageCollection.shared().pages();
     assertTrue(collected.get(0).video.getUrl().endsWith("/clip/1.mp4"));
     assertTrue(collected.get(1).video.getUrl().endsWith("/clip/2.mp4"));
@@ -433,6 +451,8 @@ public class BatchIntegrationTest {
     launch("/page/9.html");
     assertTrue(TaskManager.get(context).waitReady(30_000));
     UiDevice device = UiDevice.getInstance(app);
+    // The page's own video is known before collecting starts, so no "new video" popup comes up.
+    waitFor("page 9 video detected", 30_000, () -> detected("/clip/9.mp4"));
     var collection = com.adownloader.app.batch.PageCollection.shared();
     collection.clear();
     for (int i = 0; i < 60; i++) collection.add(base() + "/page/" + (100 + i) + ".html", "긴 목록 페이지 " + (i + 1), null);

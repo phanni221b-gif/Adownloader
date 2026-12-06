@@ -27,6 +27,12 @@ public final class PageCollector {
     /** Opens the open tab's media list (where "모음에 추가" is). */
     void openMediaList();
 
+    /** The open page's main video as its media list would download it, or null. */
+    com.adownloader.app.MediaCandidate mainVideo();
+
+    /** Every video detected on the open page now. */
+    List<com.adownloader.app.MediaCandidate> detected();
+
     void notice(String text);
   }
 
@@ -94,11 +100,54 @@ public final class PageCollector {
 
   public void open() {
     open = true;
+    // Videos already on the page when collecting starts are not "new": no popup for them.
+    for (com.adownloader.app.MediaCandidate c : host.detected()) offered.add(c.getIdentityKey());
     show();
+  }
+
+  // ---- New videos while collecting: a popup offers to add the page's main video. ----
+
+  private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+  // Kept across screen rebuilds (folding, rotation) so a video is not offered twice.
+  private static final Set<String> offered = java.util.Collections.synchronizedSet(new HashSet<>());
+  private androidx.appcompat.app.AlertDialog prompt;
+  private final Runnable offer = this::offerNewVideo;
+
+  /**
+   * The open page reported a video. Detection arrives in bursts (several qualities, rescans), so the
+   * popup waits until it settles, then asks once about the page's main video.
+   */
+  public void videoDetected() {
+    if (!open) return;
+    handler.removeCallbacks(offer);
+    handler.postDelayed(offer, 1500);
+  }
+
+  private void offerNewVideo() {
+    if (!open || activity.isDestroyed() || activity.isFinishing()) return;
+    if (prompt != null && prompt.isShowing()) return; // asked again when this one closes
+    com.adownloader.app.MediaCandidate video = host.mainVideo();
+    if (video == null || video.getType() == com.adownloader.app.MediaCandidate.MediaType.PROTECTED) return;
+    String key = video.getIdentityKey();
+    if (offered.contains(key) || pages.contains(video)) return;
+    offered.add(key);
+    String title = MediaSheetController.name(video, 0);
+    String where = android.net.Uri.parse(video.getUrl()).getHost();
+    prompt =
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+            .setTitle("새 영상이 감지되었습니다")
+            .setMessage(title + "\n" + MediaSheetController.type(video) + (where == null ? "" : " · " + where) + "\n\n여러 페이지 모음에 추가할까요?")
+            .setPositiveButton("추가", (d, w) -> addVideo(video, title))
+            .setNegativeButton("취소", null)
+            .create();
+    prompt.setOnDismissListener(d -> videoDetected());
+    prompt.show();
   }
 
   public void close() {
     open = false;
+    handler.removeCallbacks(offer);
+    if (prompt != null && prompt.isShowing()) prompt.dismiss();
     hide();
   }
 

@@ -388,6 +388,21 @@ public final class MainActivity extends AppCompatActivity
               }
 
               @Override
+              public MediaCandidate mainVideo() {
+                if (detector == null) return null;
+                MediaCandidate chosen =
+                    com.adownloader.app.batch.PageResolver.choose(detector.snapshot());
+                if (chosen == null) return null;
+                MediaCandidate latest = detector.latest(chosen.getIdentityKey());
+                return detector.forDownload(latest == null ? chosen : latest);
+              }
+
+              @Override
+              public java.util.List<MediaCandidate> detected() {
+                return detector == null ? java.util.List.of() : detector.snapshot();
+              }
+
+              @Override
               public void notice(String text) {
                 MainActivity.this.notice(text);
               }
@@ -707,6 +722,7 @@ public final class MainActivity extends AppCompatActivity
           updateMediaBadge();
           if (mediaSheet != null) mediaSheet.update(detector.snapshot());
           if (item != null) offerRefreshedMedia(item);
+          if (item != null && pageCollector != null) pageCollector.videoDetected();
           if (first && !detectionNoticePending) {
             detectionNoticePending = true;
             handler.postDelayed(
