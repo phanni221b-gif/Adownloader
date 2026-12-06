@@ -67,6 +67,8 @@ public final class MergeEngine {
     public File workDirectory;
     /** Test hook: overrides the free-space reading (bytes). */
     public java.util.function.LongSupplier freeSpace;
+    /** Test hook: runs before each publish attempt (1, 2, 3) and may throw to imitate the provider. */
+    public java.util.function.IntConsumer beforePublish;
   }
 
   public static final class Result {
@@ -213,7 +215,12 @@ public final class MergeEngine {
 
       // 6. Publish.
       begin(MergeException.Stage.SAVE, listener, "저장 완료 처리 중", 95);
-      publish(output);
+      Uri saved = publish(output, name, request, listener);
+      if (!saved.equals(output)) {
+        // The verified file was written again under a short name; the unpublished first copy goes.
+        discard(output);
+        output = saved;
+      }
       published = true;
       Result result = new Result();
       result.output = output;
@@ -248,6 +255,7 @@ public final class MergeEngine {
       MergeException wrapped =
           new MergeException(stage, MergeException.noSpace(unexpected) ? "STORAGE_FULL" : "UNEXPECTED_" + unexpected.getClass().getSimpleName(), unexpected);
       report.put("failedStage", wrapped.stage.name()).put("failure", wrapped.code);
+      report.put("failureDetail", describe(unexpected, request.fileName));
       throw wrapped;
     } finally {
       if (temp != null && temp.exists() && !temp.delete()) temp.deleteOnExit();
@@ -286,8 +294,26 @@ public final class MergeEngine {
     if (name.toLowerCase(Locale.ROOT).endsWith(".mp4")) name = name.substring(0, name.length() - 4);
     if (name.isBlank())
       name = "병합 영상 " + new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-    if (name.length() > 120) name = name.substring(0, 120);
+    // File systems limit a name to 255 bytes, not characters (a Korean character is 3 bytes), and
+    // MediaStore adds a ".pending-<time>-" prefix and a " (n)" suffix: keep the stem to 150 bytes.
+    name = clip(name, 150).replaceAll("[.\\s]+$", "");
+    if (name.isBlank()) name = "병합 영상";
     return name + ".mp4";
+  }
+
+  /** At most {@code max} UTF-8 bytes of {@code text}, never splitting a character. */
+  static String clip(String text, int max) {
+    StringBuilder out = new StringBuilder();
+    int bytes = 0;
+    for (int at = 0; at < text.length(); ) {
+      int cp = text.codePointAt(at);
+      int size = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      if (bytes + size > max) break;
+      out.appendCodePoint(cp);
+      bytes += size;
+      at += Character.charCount(cp);
+    }
+    return out.toString();
   }
 
   private Uri create(Destination destination, String name) throws MergeException {
@@ -341,12 +367,94 @@ public final class MergeEngine {
     }
   }
 
-  private void publish(Uri output) throws MergeException {
-    if (!MediaStore.AUTHORITY.equals(output.getAuthority())) return;
-    ContentValues done = new ContentValues();
-    done.put(MediaStore.MediaColumns.IS_PENDING, 0);
-    if (context.getContentResolver().update(output, done, null, null) <= 0)
-      throw new MergeException(MergeException.Stage.SAVE, "PUBLISH_FAILED");
+  /**
+   * Makes the verified output visible and returns where it is. Clearing the pending flag makes
+   * MediaProvider rename the file to its final name, which can fail on a device (a name the file
+   * system or the provider refuses, a rename error). The verified result is not thrown away for
+   * that: the provider is asked again with a short name, and if that fails too the file is written
+   * once more as a new entry with a short name. Every attempt is recorded (without names or paths).
+   */
+  private Uri publish(Uri output, String name, Request request, Listener listener) throws Exception {
+    if (!MediaStore.AUTHORITY.equals(output.getAuthority())) return output;
+    JSONArray attempts = new JSONArray();
+    report.put("publishAttempts", attempts);
+    String stem = name.endsWith(".mp4") ? name.substring(0, name.length() - 4) : name;
+    String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+    String shortName = (clip(stem, 60).trim().isEmpty() ? "병합 영상" : clip(stem, 60).trim()) + " " + stamp + ".mp4";
+    for (int attempt = 1; attempt <= 3; attempt++) {
+      Uri fresh = null;
+      try {
+        if (request.beforePublish != null) request.beforePublish.accept(attempt);
+        Uri saved = output;
+        if (attempt == 3) {
+          fresh = create(Destination.mediaStore(request.destination.relativePath), "Adownloader " + stamp + ".mp4");
+          saved = fresh;
+          listener.created(fresh);
+          copyEntry(output, fresh);
+        }
+        ContentValues done = new ContentValues();
+        if (attempt == 2) done.put(MediaStore.MediaColumns.DISPLAY_NAME, shortName);
+        done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+        if (context.getContentResolver().update(saved, done, null, null) <= 0)
+          throw new IllegalStateException("no row updated");
+        attempts.put(new JSONObject().put("attempt", attempt).put("result", "OK"));
+        report.put("publishedAs", attempt == 1 ? "NAME" : attempt == 2 ? "SHORT_NAME" : "NEW_ENTRY");
+        return saved;
+      } catch (TransferControl.Stopped stopped) {
+        if (fresh != null) discard(fresh);
+        throw stopped;
+      } catch (Exception e) {
+        if (fresh != null) discard(fresh);
+        if (MergeException.noSpace(e)) throw new MergeException(MergeException.Stage.SAVE, "STORAGE_FULL", e);
+        attempts.put(new JSONObject().put("attempt", attempt).put("result", describe(e, stem)));
+        if (attempt == 3) throw new MergeException(MergeException.Stage.SAVE, "PUBLISH_FAILED", e);
+      }
+    }
+    throw new MergeException(MergeException.Stage.SAVE, "PUBLISH_FAILED");
+  }
+
+  /** Copies one (pending) entry's bytes into another and checks the length. */
+  private void copyEntry(Uri from, Uri to) throws Exception {
+    long copied = 0;
+    try (InputStream in = context.getContentResolver().openInputStream(from);
+        OutputStream out = context.getContentResolver().openOutputStream(to, "wt")) {
+      if (in == null || out == null) throw new IOException("entry unavailable");
+      byte[] buffer = new byte[256 * 1024];
+      for (int n; (n = in.read(buffer)) != -1; ) {
+        out.write(buffer, 0, n);
+        copied += n;
+      }
+    } catch (Exception e) {
+      discard(to);
+      throw e;
+    }
+    long expected = MediaAnalyzer.size(context, from);
+    if (expected > 0 && copied != expected) {
+      discard(to);
+      throw new IOException("copied " + copied + " of " + expected);
+    }
+  }
+
+  /**
+   * An exception for the diagnostic: class names along the cause chain, the errno name when there
+   * is one, and the message with paths and the file name removed.
+   */
+  public static String describe(Throwable error, String name) {
+    StringBuilder out = new StringBuilder();
+    String stem = name == null ? "" : name.replaceFirst("(?i)\\.mp4$", "").trim();
+    Set<Throwable> seen = new HashSet<>();
+    for (Throwable t = error; t != null && seen.add(t) && out.length() < 400; t = t.getCause()) {
+      if (out.length() > 0) out.append(" <- ");
+      out.append(t.getClass().getSimpleName());
+      if (t instanceof android.system.ErrnoException)
+        out.append('[').append(android.system.OsConstants.errnoName(((android.system.ErrnoException) t).errno)).append(']');
+      String message = t.getMessage();
+      if (message == null || message.isEmpty()) continue;
+      if (!stem.isEmpty()) message = message.replace(stem, "<name>");
+      message = message.replaceAll("(content|file)://\\S*", "<uri>").replaceAll("/\\S+", "<path>").replaceAll("https?\\S*", "<uri>");
+      out.append(": ").append(message.length() > 160 ? message.substring(0, 160) : message);
+    }
+    return out.toString();
   }
 
   private String displayName(Uri uri, String fallback) {

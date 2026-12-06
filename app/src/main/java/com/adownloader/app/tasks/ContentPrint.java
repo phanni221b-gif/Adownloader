@@ -48,6 +48,65 @@ final class ContentPrint {
     return value;
   }
 
+  /**
+   * The SHA-256 of every track's encoded samples with their times and flags, in file order. Two
+   * files that hold the same video and sound but differ in container bytes (a creation time, a box
+   * the server writes per request) have the same media print.
+   */
+  static String media(Context context, TaskStore.Item item, TaskStore store) {
+    JSONObject secret;
+    try {
+      secret = store.secret(item.id);
+    } catch (Exception unreadable) {
+      secret = new JSONObject();
+    }
+    String key = item.uri + "|contentMedia";
+    if (key.equals(secret.optString("contentMediaFor")) && !secret.optString("contentMedia").isEmpty())
+      return secret.optString("contentMedia");
+    String value = samples(context, Uri.parse(item.uri));
+    if (value == null) return null;
+    try {
+      secret.put("contentMedia", value).put("contentMediaFor", key);
+      store.secret(item.id, secret);
+    } catch (Exception ignored) {
+      // Computed again next time.
+    }
+    return value;
+  }
+
+  static String samples(Context context, Uri uri) {
+    android.media.MediaExtractor extractor = new android.media.MediaExtractor();
+    try {
+      extractor.setDataSource(context, uri, null);
+      int tracks = extractor.getTrackCount();
+      if (tracks == 0) return null;
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      for (int t = 0; t < tracks; t++) {
+        extractor.selectTrack(t);
+        String mime = extractor.getTrackFormat(t).getString(android.media.MediaFormat.KEY_MIME);
+        digest.update((t + ":" + mime + ";").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      }
+      ByteBuffer buffer = ByteBuffer.allocate(4 << 20);
+      ByteBuffer meta = ByteBuffer.allocate(20);
+      long count = 0;
+      for (int n; (n = extractor.readSampleData(buffer, 0)) >= 0; extractor.advance()) {
+        meta.clear();
+        meta.putInt(extractor.getSampleTrackIndex()).putLong(extractor.getSampleTime()).putInt(extractor.getSampleFlags()).putInt(n);
+        meta.flip();
+        digest.update(meta);
+        buffer.limit(n).position(0);
+        digest.update(buffer);
+        buffer.clear();
+        count++;
+      }
+      return count == 0 ? null : count + ":" + hex(digest.digest());
+    } catch (Exception unreadable) {
+      return null;
+    } finally {
+      extractor.release();
+    }
+  }
+
   static String compute(Context context, Uri uri, boolean quick) {
     try (ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r")) {
       if (fd == null) return null;
