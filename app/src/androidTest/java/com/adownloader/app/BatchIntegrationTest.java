@@ -409,6 +409,50 @@ public class BatchIntegrationTest {
     assertEquals(List.of(1, 2), colours(Uri.parse(merge.settings.getString("output")), 2));
     assertNull("panel closed after starting", device.findObject(By.res("com.adownloader.app", "batch_collect_panel")));
   }
+  /** A button is entirely on screen (not pushed below the bottom or cut off). */
+  private void fullyVisible(UiDevice device, UiObject2 button, String what) {
+    android.graphics.Rect visible = button.getVisibleBounds();
+    float density = context.getResources().getDisplayMetrics().density;
+    Log.i(TAG, "long-list " + what + " visible=" + visible + " display=" + device.getDisplayHeight());
+    assertTrue(what + " is on screen: " + visible, visible.bottom <= device.getDisplayHeight() && visible.height() >= 44 * density);
+  }
+
+  /**
+   * With many entries, the collection panel and the batch setup sheet keep their bottom buttons on
+   * screen; only the list part scrolls.
+   */
+  @Test
+  public void longListsScrollWhileTheirButtonsStayOnScreen() throws Exception {
+    launch("/page/9.html");
+    assertTrue(TaskManager.get(context).waitReady(30_000));
+    UiDevice device = UiDevice.getInstance(app);
+    var collection = com.adownloader.app.batch.PageCollection.shared();
+    collection.clear();
+    for (int i = 0; i < 60; i++) collection.add(base() + "/page/" + (100 + i) + ".html", "긴 목록 페이지 " + (i + 1), null);
+    var f = MainActivity.class.getDeclaredField("pageCollector");
+    f.setAccessible(true);
+    com.adownloader.app.ui.PageCollector collector = (com.adownloader.app.ui.PageCollector) f.get(activity);
+    app.runOnMainSync(collector::open);
+    UiObject2 start = device.wait(Until.findObject(By.res("com.adownloader.app", "batch_collect_start")), 10_000);
+    assertNotNull(start);
+    fullyVisible(device, start, "panel start");
+    fullyVisible(device, device.findObject(By.res("com.adownloader.app", "batch_collect_clear")), "panel clear");
+    boolean[] scrolls = {false};
+    app.runOnMainSync(() -> scrolls[0] = ((android.view.View) activity.findViewById(R.id.batch_collect_list).getParent()).canScrollVertically(1));
+    assertTrue("the panel's list scrolls", scrolls[0]);
+    start.click();
+    UiObject2 setup = device.wait(Until.findObject(By.res("com.adownloader.app", "batch_start_button")), 10_000);
+    assertNotNull("batch setup opens", setup);
+    device.waitForIdle();
+    assertTrue(device.findObject(By.res("com.adownloader.app", "batch_summary")).getText().contains("전체 60개"));
+    fullyVisible(device, device.findObject(By.res("com.adownloader.app", "batch_start_button")), "setup start");
+    UiObject2 list = device.findObject(By.res("com.adownloader.app", "batch_list"));
+    assertTrue("the setup list scrolls", list.isScrollable());
+    list.scroll(Direction.DOWN, 1f);
+    fullyVisible(device, device.findObject(By.res("com.adownloader.app", "batch_start_button")), "setup start after scrolling");
+    device.findObject(By.res("com.adownloader.app", "batch_close")).click();
+  }
+
   /**
    * Two pages whose videos have different addresses but identical bytes (like a clip every page of a
    * site plays): the batch keeps that content once and the merge holds each different video once,
