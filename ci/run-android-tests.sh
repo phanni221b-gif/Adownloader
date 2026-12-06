@@ -56,7 +56,7 @@ FOCUSED=$?
 [ "$FOCUSED" -ne 0 ] && report_failures
 # Keep the focused results; the full run writes to the same folder.
 mkdir -p focused-results && cp -r app/build/outputs/androidTest-results/connected focused-results/ 2>/dev/null
-adb logcat -d -s Adownloader AndroidRuntime > focused-results/logcat.txt
+adb logcat -d -v threadtime '*:W' Adownloader:I ActivityManager:I MediaProvider:I > focused-results/logcat.txt
 if [ "$FOCUSED" -eq 0 ]; then
 # connectedDebugAndroidTest reinstalls the app. Android scoped storage does not
 # allow the new install to overwrite Download files owned by the focused install.

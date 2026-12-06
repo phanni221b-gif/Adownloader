@@ -316,6 +316,7 @@ public class MergeIntegrationTest {
     };
     MergeEngine e1 = new MergeEngine(context);
     MergeEngine.Result r1 = run(e1, once);
+    Log.i("Adownloader", "PUBLISH_TEST once attempts=" + e1.report.optJSONArray("publishAttempts") + " as=" + e1.report.optString("publishedAs"));
     assertEquals("SHORT_NAME", e1.report.getString("publishedAs"));
     String n1 = publishedName(r1.output);
     assertNotNull(n1);
@@ -332,7 +333,9 @@ public class MergeIntegrationTest {
       if (attempt < 3) throw new IllegalStateException("rename failed");
     };
     MergeEngine e2 = new MergeEngine(context);
+    Log.i("Adownloader", "PUBLISH_TEST once checked");
     MergeEngine.Result r2 = run(e2, twice);
+    Log.i("Adownloader", "PUBLISH_TEST twice attempts=" + e2.report.optJSONArray("publishAttempts") + " as=" + e2.report.optString("publishedAs"));
     assertEquals("NEW_ENTRY", e2.report.getString("publishedAs"));
     assertNotNull(publishedName(r2.output));
     assertEquals(1, MergeFixtures.rowsIn(FOLDER));
