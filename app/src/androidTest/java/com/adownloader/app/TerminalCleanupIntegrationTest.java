@@ -314,18 +314,20 @@ public class TerminalCleanupIntegrationTest {
   }
 
   @Test
-  public void busyCanceledJobWaitsForItsWorkerAndRecoverableJobsAreNeverPurged() throws Exception {
+  public void busyCanceledJobWaitsForItsWorkerAndPausedJobsAreNeverPurged() throws Exception {
     long canceled = job(DownloadJobStore.State.CANCELED),
         paused = job(DownloadJobStore.State.PAUSED),
         refresh = job(DownloadJobStore.State.NEEDS_REFRESH);
     File dir = store.directory(canceled);
-    store.clearTerminal(DownloadJobStore.State.FAILED, Set.of(canceled));
+    store.clearTerminal(DownloadJobStore.State.FAILED, Set.of(canceled, refresh));
     assertNotNull(store.get(canceled));
+    assertNotNull("a busy (refreshing) job waits too", store.get(refresh));
     assertTrue(dir.exists());
     store.clearFailedOrCanceled(paused);
-    store.clearFailedOrCanceled(refresh);
     assertNotNull(store.get(paused));
-    assertNotNull(store.get(refresh));
+    // A blocked job waiting for its page is listed as a failure, so its deferred cleanup removes it.
+    store.clearFailedOrCanceled(refresh);
+    assertNull(store.get(refresh));
     store.clearFailedOrCanceled(canceled);
     assertNull(store.get(canceled));
     assertFalse(dir.exists());
