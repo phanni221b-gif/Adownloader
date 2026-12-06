@@ -138,6 +138,9 @@ public final class TaskText {
   /** Merge failure and incompatibility codes in words; null when not a merge code. */
   public static String mergeCode(String code) {
     if (code.startsWith("SOURCE_UNREADABLE_")) return code.substring(18) + "번 영상을 읽을 수 없습니다";
+    if (code.startsWith("HDR_DECODER_UNAVAILABLE_CLIPS_"))
+      return code.substring(30).replace('_', ',')
+          + "번 영상(HDR·10비트)을 이 기기에서 디코딩할 수 없어 병합하지 못했습니다. 그 영상을 빼고 병합해 주세요";
     if (code.startsWith("TRANSCODE_")) return "재인코딩 중 오류 (" + code.substring(10) + ")";
     if (code.startsWith("VERIFY_")) return "결과 파일 검증 실패 (" + code.substring(7) + ") · 결과를 저장하지 않았습니다";
     switch (code) {

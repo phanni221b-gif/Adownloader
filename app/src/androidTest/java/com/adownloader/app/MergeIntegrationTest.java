@@ -158,10 +158,23 @@ public class MergeIntegrationTest {
   @Test
   public void hdrClipBetweenSdrClipsIsToneMappedIntoTheMerge() throws Exception {
     List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("hdr-hlg.mp4"), MergeFixtures.file("c1.mp4"));
+    // Phones decode their own 10-bit HEVC; the emulator's software decoder may not.
+    android.media.MediaFormat main10 = android.media.MediaFormat.createVideoFormat("video/hevc", 320, 180);
+    main10.setInteger(android.media.MediaFormat.KEY_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+    boolean decodable = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).findDecoderForFormat(main10) != null;
+    android.util.Log.i("MERGE_FACTS", "hdr-mix main10 decoder available=" + decodable);
     MergeEngine engine = new MergeEngine(context);
     MergeEngine.Result result;
     try {
       result = run(engine, request(inputs, MergePlanner.Mode.AUTO, "hdr-mix"));
+    } catch (MergeException failed) {
+      if (decodable) throw failed;
+      // No 10-bit decoder here: the merge stops cleanly and names the clip it cannot read.
+      assertEquals(MergeException.Stage.MERGE, failed.stage);
+      assertEquals("HDR_DECODER_UNAVAILABLE_CLIPS_2", failed.code);
+      assertEquals("nothing is written", 0, MergeFixtures.rowsIn(FOLDER));
+      android.util.Log.i("MERGE_FACTS", "hdr-mix without a 10-bit decoder: " + failed.code + " report=" + engine.report);
+      return;
     } finally {
       android.util.Log.i("MERGE_FACTS", "hdr-mix report=" + engine.report);
     }

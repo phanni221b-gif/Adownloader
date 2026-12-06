@@ -75,6 +75,14 @@ final class TranscodeMerger {
         boolean last = m == modes.length - 1;
         // Only a video processing problem is worth another way; space, cancel and the rest are not.
         if (last || !retryable(failed.code)) {
+          // The usual reason every way fails: this device has no decoder for a 10-bit clip (many
+          // phones decode their own 10-bit HEVC but not, say, 10-bit H.264). Name those clips.
+          List<Integer> missing = undecodable(clips);
+          if (!missing.isEmpty() && (failed.code.contains("DECODING") || failed.code.contains("DECODER"))) {
+            StringBuilder numbers = new StringBuilder();
+            for (int n : missing) numbers.append(numbers.length() == 0 ? "" : "_").append(n);
+            throw new MergeException(MergeException.Stage.MERGE, "HDR_DECODER_UNAVAILABLE_CLIPS_" + numbers, failed);
+          }
           if (hdrClips > 0) throw new MergeException(MergeException.Stage.MERGE, failed.code + (attempts.length() > 1 ? "_AFTER_" + attempts.length() + "_HDR_MODES" : ""), failed);
           throw failed;
         }
@@ -87,6 +95,26 @@ final class TranscodeMerger {
 
   static boolean hdr(ClipInfo clip) {
     return clip.pixelFormat != null && clip.pixelFormat.contains("HDR");
+  }
+
+  /** 1-based numbers of 10-bit / HDR clips no decoder on this device declares support for. */
+  static List<Integer> undecodable(List<ClipInfo> clips) {
+    List<Integer> out = new ArrayList<>();
+    android.media.MediaCodecList codecs = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+    for (int i = 0; i < clips.size(); i++) {
+      ClipInfo c = clips.get(i);
+      if (c.pixelFormat == null || !(c.pixelFormat.contains("HDR") || c.pixelFormat.contains("yuv420p10"))) continue;
+      if (c.videoMime == null || c.videoMime.isEmpty() || c.width <= 0 || c.height <= 0) continue;
+      android.media.MediaFormat format = android.media.MediaFormat.createVideoFormat(c.videoMime, c.width, c.height);
+      for (String part : c.pixelFormat.split(","))
+        if (part.startsWith("profile="))
+          try {
+            format.setInteger(android.media.MediaFormat.KEY_PROFILE, Integer.parseInt(part.substring(8)));
+          } catch (NumberFormatException ignored) {
+          }
+      if (codecs.findDecoderForFormat(format) == null) out.add(i + 1);
+    }
+    return out;
   }
 
   private static boolean retryable(String code) {
