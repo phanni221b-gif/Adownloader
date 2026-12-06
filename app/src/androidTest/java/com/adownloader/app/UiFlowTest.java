@@ -429,6 +429,64 @@ public class UiFlowTest {
   }
 
   @Test
+  public void popupAlwaysBlockAndSiteManagementInSettings() throws Exception {
+    String origin = "http://127.0.0.1:" + Uri.parse(base).getPort();
+    var policy = new com.adownloader.app.browser.PopupPolicy(context);
+    instrumentation.runOnMainSync(() -> activity.onPopupRequested(base + "popup.html"));
+    var always = view("action_extra2");
+    assertEquals("이 사이트에서 항상 거부", always.getText());
+    assertEquals("이 사이트에서 항상 허용", view("action_extra").getText());
+    snapshot("popup-always-block");
+    always.click();
+    Thread.sleep(500);
+    assertEquals(base + "index.html", view("address_bar").getText());
+    assertEquals(com.adownloader.app.browser.PopupPolicy.Rule.BLOCK, policy.rule(origin));
+    // Blocked from now on: nothing opens and nothing is asked.
+    Thread.sleep(2600);
+    instrumentation.runOnMainSync(() -> activity.onPopupRequested(base + "popup.html"));
+    Thread.sleep(800);
+    assertFalse(device.hasObject(By.res("com.adownloader.app", "action_title")));
+    assertEquals(base + "index.html", view("address_bar").getText());
+
+    // Settings: the rule is listed, can be switched and deleted, and sites can be added.
+    tab("nav_settings");
+    view("setting_popups").click();
+    assertTrue(device.wait(Until.hasObject(By.text(origin)), 5000));
+    assertTrue(device.hasObject(By.text("항상 거부")));
+    device.findObject(By.text("허용으로 바꾸기")).click();
+    assertTrue(device.wait(Until.hasObject(By.text("항상 허용")), 5000));
+    assertEquals(com.adownloader.app.browser.PopupPolicy.Rule.ALLOW, policy.rule(origin));
+    view("popup_site_add").click();
+    var input = view("popup_site_input");
+    input.setText("ads.example.com");
+    view("popup_site_block").click();
+    device.findObject(By.text("추가")).click();
+    assertTrue(device.wait(Until.hasObject(By.text("ads.example.com")), 5000));
+    assertEquals(com.adownloader.app.browser.PopupPolicy.Rule.BLOCK, policy.rule("https://ads.example.com"));
+    assertEquals(com.adownloader.app.browser.PopupPolicy.Rule.BLOCK, policy.rule("http://ads.example.com"));
+    snapshot("popup-site-management-rules");
+    // An invalid entry is refused and nothing is added.
+    view("popup_site_add").click();
+    view("popup_site_input").setText("not a site");
+    device.findObject(By.text("추가")).click();
+    assertTrue(device.hasObject(By.res("com.adownloader.app", "popup_site_input")));
+    device.findObject(By.text("취소")).click();
+    assertEquals(2, policy.all().size());
+    device.waitForIdle();
+    // The "삭제" button in the row that shows this site.
+    UiObject2 title = device.wait(Until.findObject(By.text(origin)), 5000);
+    assertNotNull(title);
+    UiObject2 row = title.getParent().getParent();
+    UiObject2 delete = row.findObject(By.text("삭제"));
+    assertNotNull("delete button in the row of " + origin, delete);
+    delete.click();
+    assertTrue(device.wait(Until.gone(By.text(origin)), 5000));
+    assertNull(policy.rule(origin));
+    assertEquals(1, policy.all().size());
+    device.pressBack();
+  }
+
+  @Test
   public void failedDownloadOpensOriginalPageAndRetainsRetry() throws Exception {
     var store = com.adownloader.app.jobs.DownloadJobs.get(context).store;
     String originalPage = base + "second.html";

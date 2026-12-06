@@ -32,15 +32,15 @@ public final class SettingsController {
                 UiSheets.action(
                     activity,
                     R.drawable.ic_block,
-                    "팝업 허용 기록 초기화",
-                    "모든 사이트에서 새 창을 다시 차단합니다.",
+                    "팝업 사이트 기록 초기화",
+                    "항상 허용·항상 거부로 정한 사이트를 모두 지웁니다. 이후 새 창은 매번 묻습니다.",
                     "취소",
                     "초기화",
                     () -> {
-                      activity.getSharedPreferences("popup_policy", 0).edit().clear().apply();
+                      new com.adownloader.app.browser.PopupPolicy(activity).clear();
                       Snackbar.make(
                               activity.findViewById(R.id.app_root),
-                              "팝업 허용 기록을 초기화했습니다.",
+                              "팝업 사이트 기록을 초기화했습니다.",
                               Snackbar.LENGTH_SHORT)
                           .show();
                     },
@@ -84,9 +84,9 @@ public final class SettingsController {
   public void refresh() {
     row(
         R.id.setting_popups,
-        "팝업 허용 사이트",
-        "새 창을 열 수 있도록 허용한 사이트를 관리합니다");
-    row(R.id.setting_reset_popups, "팝업 허용 기록 초기화", "모든 사이트에서 새 창을 다시 차단합니다");
+        "팝업 허용·거부 사이트",
+        "항상 허용하거나 항상 거부할 사이트를 추가하고 지웁니다");
+    row(R.id.setting_reset_popups, "팝업 사이트 기록 초기화", "모든 사이트에서 새 창을 다시 매번 묻습니다");
     row(
         R.id.setting_parallel_downloads,
         "동시 다운로드",
@@ -174,65 +174,136 @@ public final class SettingsController {
   }
 
   private void showSites() {
-    SharedPreferences sites = activity.getSharedPreferences("popup_policy", 0);
-    List<String> keys = new ArrayList<>();
-    sites
-        .getAll()
-        .forEach(
-            (key, value) -> {
-              if (Boolean.TRUE.equals(value)) keys.add(key);
-            });
-    Collections.sort(keys);
+    com.adownloader.app.browser.PopupPolicy policy = new com.adownloader.app.browser.PopupPolicy(activity);
+    List<Map.Entry<String, com.adownloader.app.browser.PopupPolicy.Rule>> rows = new ArrayList<>();
     View content = activity.getLayoutInflater().inflate(R.layout.sheet_list, null);
-    ((TextView) content.findViewById(R.id.sheet_title)).setText("팝업 허용 사이트");
-    ((TextView) content.findViewById(R.id.sheet_subtitle)).setText("새 창을 요청한 사이트 기준으로 적용합니다.");
+    ((TextView) content.findViewById(R.id.sheet_title)).setText("팝업 허용·거부 사이트");
+    ((TextView) content.findViewById(R.id.sheet_subtitle))
+        .setText("새 창을 요청한 사이트 기준으로 적용합니다. 목록에 없는 사이트는 매번 묻습니다.");
+    MaterialButton add = new MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
+    add.setId(R.id.popup_site_add);
+    add.setText("사이트 추가");
+    add.setIconResource(R.drawable.ic_browser);
+    LinearLayout.LayoutParams addParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiSheets.dp(activity, 48));
+    addParams.setMargins(UiSheets.dp(activity, 24), 0, UiSheets.dp(activity, 24), UiSheets.dp(activity, 8));
+    ViewGroup root = (ViewGroup) content;
+    root.addView(add, root.indexOfChild(content.findViewById(R.id.sheet_subtitle)) + 1, addParams);
     RecyclerView list = content.findViewById(R.id.sheet_list);
     list.setLayoutManager(new LinearLayoutManager(activity));
     BottomSheetDialog dialog = UiSheets.show(activity, content, true);
     content.findViewById(R.id.sheet_close).setOnClickListener(v -> dialog.dismiss());
-    Runnable empty =
-        () -> {
-          View view = content.findViewById(R.id.sheet_empty);
-          view.setVisibility(keys.isEmpty() ? View.VISIBLE : View.GONE);
-          ((TextView) view.findViewById(R.id.empty_title)).setText("허용한 사이트가 없습니다.");
-          ((TextView) view.findViewById(R.id.empty_message)).setText("모든 사이트의 새 창을 기본으로 차단합니다.");
-        };
-    empty.run();
-    list.setAdapter(
+    RecyclerView.Adapter<SiteHolder> adapter =
         new RecyclerView.Adapter<SiteHolder>() {
           @Override
           public SiteHolder onCreateViewHolder(ViewGroup parent, int type) {
-            return new SiteHolder(
-                activity.getLayoutInflater().inflate(R.layout.item_media, parent, false));
+            return new SiteHolder(activity.getLayoutInflater().inflate(R.layout.item_media, parent, false));
           }
 
           @Override
           public int getItemCount() {
-            return keys.size();
+            return rows.size();
           }
 
           @Override
           public void onBindViewHolder(SiteHolder holder, int position) {
-            String key = keys.get(position);
+            String key = rows.get(position).getKey();
+            boolean allowed = rows.get(position).getValue() == com.adownloader.app.browser.PopupPolicy.Rule.ALLOW;
             ((TextView) holder.itemView.findViewById(R.id.media_title)).setText(key);
-            ((TextView) holder.itemView.findViewById(R.id.media_type)).setText("허용");
+            ((TextView) holder.itemView.findViewById(R.id.media_type)).setText(allowed ? "항상 허용" : "항상 거부");
             holder.itemView.findViewById(R.id.media_host).setVisibility(View.GONE);
             holder.itemView.findViewById(R.id.media_metadata).setVisibility(View.GONE);
-            holder.itemView.findViewById(R.id.media_details).setVisibility(View.GONE);
+            holder.itemView.findViewById(R.id.media_collect).setVisibility(View.GONE);
+            MaterialButton change = holder.itemView.findViewById(R.id.media_details);
+            change.setVisibility(View.VISIBLE);
+            change.setText(allowed ? "거부로 바꾸기" : "허용으로 바꾸기");
+            change.setContentDescription(key + (allowed ? " 항상 거부로 바꾸기" : " 항상 허용으로 바꾸기"));
+            change.setOnClickListener(
+                v -> {
+                  policy.set(key, allowed ? com.adownloader.app.browser.PopupPolicy.Rule.BLOCK : com.adownloader.app.browser.PopupPolicy.Rule.ALLOW);
+                  reload(policy, rows, this, content);
+                });
             MaterialButton remove = holder.itemView.findViewById(R.id.media_download);
-            remove.setText("허용 해제");
-            remove.setIconResource(R.drawable.ic_block);
+            remove.setText("삭제");
+            remove.setIconResource(R.drawable.ic_close);
+            remove.setContentDescription(key + " 삭제");
             remove.setOnClickListener(
                 v -> {
-                  sites.edit().remove(key).apply();
-                  keys.remove(key);
-                  notifyDataSetChanged();
-                  empty.run();
+                  policy.remove(key);
+                  reload(policy, rows, this, content);
                 });
           }
-        });
+        };
+    list.setAdapter(adapter);
+    add.setOnClickListener(v -> askSite(policy, () -> reload(policy, rows, adapter, content)));
+    reload(policy, rows, adapter, content);
   }
 
+  private void reload(
+      com.adownloader.app.browser.PopupPolicy policy,
+      List<Map.Entry<String, com.adownloader.app.browser.PopupPolicy.Rule>> rows,
+      RecyclerView.Adapter<?> adapter,
+      View content) {
+    rows.clear();
+    rows.addAll(policy.all().entrySet());
+    adapter.notifyDataSetChanged();
+    View view = content.findViewById(R.id.sheet_empty);
+    view.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
+    ((TextView) view.findViewById(R.id.empty_title)).setText("정한 사이트가 없습니다.");
+    ((TextView) view.findViewById(R.id.empty_message)).setText("새 창을 열려는 사이트가 있으면 매번 묻습니다.");
+  }
+
+  /** "사이트 추가": a site name or address, and whether it is always allowed or always blocked. */
+  private void askSite(com.adownloader.app.browser.PopupPolicy policy, Runnable added) {
+    LinearLayout box = new LinearLayout(activity);
+    box.setOrientation(LinearLayout.VERTICAL);
+    int pad = UiSheets.dp(activity, 24);
+    box.setPadding(pad, UiSheets.dp(activity, 8), pad, 0);
+    EditText site = new EditText(activity);
+    site.setId(R.id.popup_site_input);
+    site.setHint("example.com 또는 https://example.com");
+    site.setSingleLine(true);
+    site.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+    site.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+    box.addView(site);
+    RadioGroup choice = new RadioGroup(activity);
+    choice.setOrientation(RadioGroup.HORIZONTAL);
+    RadioButton allow = new RadioButton(activity), block = new RadioButton(activity);
+    allow.setId(R.id.popup_site_allow);
+    allow.setText("항상 허용");
+    block.setId(R.id.popup_site_block);
+    block.setText("항상 거부");
+    choice.addView(allow);
+    choice.addView(block);
+    block.setChecked(true);
+    box.addView(choice);
+    androidx.appcompat.app.AlertDialog ask =
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+            .setTitle("사이트 추가")
+            .setMessage("사이트 이름(example.com)은 http와 https 모두에 적용됩니다.")
+            .setView(box)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("추가", null)
+            .create();
+    ask.setOnShowListener(
+        d ->
+            ask.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+                .setOnClickListener(
+                    v -> {
+                      String key = com.adownloader.app.browser.PopupPolicy.siteKey(site.getText().toString());
+                      if (key == null) {
+                        site.setError("사이트 이름이나 http/https 주소를 입력해 주세요.");
+                        return;
+                      }
+                      policy.set(
+                          key,
+                          allow.isChecked()
+                              ? com.adownloader.app.browser.PopupPolicy.Rule.ALLOW
+                              : com.adownloader.app.browser.PopupPolicy.Rule.BLOCK);
+                      ask.dismiss();
+                      added.run();
+                    }));
+    ask.show();
+  }
   private static final class SiteHolder extends RecyclerView.ViewHolder {
     SiteHolder(View view) {
       super(view);

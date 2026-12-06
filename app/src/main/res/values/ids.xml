@@ -15,4 +15,8 @@
     <item name="batch_collect_start" type="id" />
     <item name="batch_collect_clear" type="id" />
     <item name="batch_collect_close" type="id" />
+    <item name="popup_site_add" type="id" />
+    <item name="popup_site_input" type="id" />
+    <item name="popup_site_allow" type="id" />
+    <item name="popup_site_block" type="id" />
 </resources>
