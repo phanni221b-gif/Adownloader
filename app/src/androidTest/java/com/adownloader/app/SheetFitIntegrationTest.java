@@ -58,6 +58,15 @@ public class SheetFitIntegrationTest {
     check("inner 2184x1968", "2184x1968", 374, true);
   }
 
+  /** Half open like a book: the sheet sits in one pane, beside the hinge. */
+  @Test
+  public void foldInnerScreenHalfOpen() throws Exception {
+    halfOpen = true;
+    check("inner half open 2184x1968", "2184x1968", 374, true);
+  }
+
+  private boolean halfOpen;
+
   private void check(String name, String size, int density, boolean flatFold) throws Exception {
     device.executeShellCommand("wm size " + size);
     device.executeShellCommand("wm density " + density);
@@ -76,7 +85,11 @@ public class SheetFitIntegrationTest {
         wh[1] = activity.getWindow().getDecorView().getHeight();
       });
       windows.overrideWindowLayoutInfo(
-          new WindowLayoutInfo(Collections.singletonList(new FlatFold(new Rect(wh[0] / 2, 0, wh[0] / 2, wh[1])))));
+          new WindowLayoutInfo(
+              Collections.singletonList(
+                  halfOpen
+                      ? new FlatFold(new Rect(wh[0] / 2 - 20, 0, wh[0] / 2 + 20, wh[1]), true)
+                      : new FlatFold(new Rect(wh[0] / 2, 0, wh[0] / 2, wh[1]), false))));
       long until = System.currentTimeMillis() + 10_000;
       while (FoldLayoutController.geometry(activity) == null && System.currentTimeMillis() < until) Thread.sleep(100);
       assertNotNull("flat fold reported", FoldLayoutController.geometry(activity));
@@ -95,6 +108,11 @@ public class SheetFitIntegrationTest {
     UiObject2 sheet = device.findObject(By.res("com.adownloader.app", "design_bottom_sheet"));
     Rect sheetBounds = sheet.getVisibleBounds();
     Log.i(TAG, name + " sheet=" + sheetBounds + " display=" + device.getDisplayWidth() + "x" + device.getDisplayHeight());
+    if (halfOpen) {
+      // Beside the hinge, not across it.
+      Rect hinge = new Rect(device.getDisplayWidth() / 2 - 20, 0, device.getDisplayWidth() / 2 + 20, device.getDisplayHeight());
+      Log.i(TAG, name + " hinge≈" + hinge);
+    }
     UiObject2 list = device.findObject(By.res("com.adownloader.app", "batch_list"));
     assertTrue(name + ": the list scrolls", list.isScrollable());
     list.scroll(Direction.DOWN, 1f);
@@ -131,9 +149,11 @@ public class SheetFitIntegrationTest {
   /** The inner screen of a Fold lying open: a flat, non-separating fold down the middle. */
   private static final class FlatFold implements FoldingFeature {
     private final Rect bounds;
+    private final boolean halfOpen;
 
-    FlatFold(Rect bounds) {
+    FlatFold(Rect bounds, boolean halfOpen) {
       this.bounds = bounds;
+      this.halfOpen = halfOpen;
     }
 
     public Rect getBounds() {
@@ -141,7 +161,7 @@ public class SheetFitIntegrationTest {
     }
 
     public boolean isSeparating() {
-      return false;
+      return halfOpen;
     }
 
     public Orientation getOrientation() {
@@ -149,7 +169,7 @@ public class SheetFitIntegrationTest {
     }
 
     public State getState() {
-      return State.FLAT;
+      return halfOpen ? State.HALF_OPENED : State.FLAT;
     }
 
     public OcclusionType getOcclusionType() {

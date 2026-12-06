@@ -94,15 +94,19 @@ public final class UiSheets {
           int[] location = new int[2];
           sheet.getLocationInWindow(location);
           float naturalX = location[0] - sheet.getTranslationX(), naturalY = location[1] - sheet.getTranslationY();
+          // Moved only when a hinge splits the window (half open) and the sheet must sit in one
+          // pane. A Fold lying flat reports a fold too, but nothing is to be avoided: the sheet keeps
+          // the bottom sheet's own position. Moving it there as well fought the sheet's own offset
+          // while its list scrolled and slid it down past the screen.
+          boolean split = pane.left > 0 || pane.top > 0 || pane.right < w || pane.bottom < h;
           float dx = 0, dy = 0;
-          if (FoldLayoutController.geometry(activity) != null) {
+          int state = behavior.getState();
+          if (state == BottomSheetBehavior.STATE_DRAGGING || state == BottomSheetBehavior.STATE_SETTLING) return;
+          if (split && FoldLayoutController.geometry(activity) != null) {
             dx = pane.exactCenterX() - sheet.getWidth() / 2f - naturalX;
             dy = pane.bottom - sheet.getHeight() - naturalY;
+            if (naturalY + dy < Math.max(pane.top, statusBar)) dy = Math.max(pane.top, statusBar) - naturalY;
           }
-          // Whatever the device reports, the sheet never ends below its window (where its buttons
-          // could not be reached) nor starts under the status bar.
-          if (naturalY + dy + sheet.getHeight() > pane.bottom) dy = pane.bottom - sheet.getHeight() - naturalY;
-          if (naturalY + dy < statusBar && sheet.getHeight() <= pane.bottom - statusBar) dy = statusBar - naturalY;
           sheet.setTranslationX(dx);
           sheet.setTranslationY(dy);
         };
