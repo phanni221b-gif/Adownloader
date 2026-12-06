@@ -29,7 +29,8 @@ import org.json.JSONObject;
  * OpenGL, then by the decoder, then (last resort, colours less faithful) reading HDR as SDR. Without
  * HDR inputs nothing changes.
  */
-@OptIn(markerClass = UnstableApi.class)
+// ExperimentalApi: the last-resort HDR mode (interpret HDR as SDR), used only after tone mapping failed.
+@OptIn(markerClass = {UnstableApi.class, androidx.media3.common.util.ExperimentalApi.class})
 final class TranscodeMerger {
   interface Listener {
     void progress(int percent);
