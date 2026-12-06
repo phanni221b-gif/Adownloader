@@ -113,6 +113,8 @@ public final class TaskText {
         return "서버가 영상 다운로드를 거부했습니다";
       case "DUPLICATE_MEDIA":
         return "다른 항목과 같은 영상이라 제외했습니다";
+      case "DUPLICATE_CONTENT":
+        return "받은 파일이 앞 번호 항목과 완전히 같아 제외했습니다 (페이지의 다른 영상이 잡혔을 수 있습니다)";
       case "INTEGRITY_CHECK_FAILED":
         return "받은 파일의 무결성 검사에 실패했습니다";
       case "ENQUEUE_FAILED":

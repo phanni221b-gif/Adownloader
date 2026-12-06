@@ -34,6 +34,7 @@ public final class MainActivity extends AppCompatActivity
   private RecordsController records;
   private SettingsController settings;
   private MediaSheetController mediaSheet;
+  private PageCollector pageCollector;
   private GeckoView geckoView;
   private View root;
   private EditText address;
@@ -280,7 +281,8 @@ public final class MainActivity extends AppCompatActivity
                     int id = item.getItemId();
                     if (browserTools != null && browserTools.handle(id)) return true;
                     if (id == R.id.menu_batch_pages) {
-                      BatchSheet.askPages(this, this::notice);
+                      if (PageCollector.isOpen()) pageCollector.close();
+                      else pageCollector.open();
                       return true;
                     }
                     if (id == R.id.menu_home) browser.load("https://www.google.com");
@@ -353,6 +355,36 @@ public final class MainActivity extends AppCompatActivity
         });
     navigation.setSelectedItemId(selected);
     showPage(selected);
+    pageCollector =
+        new PageCollector(
+            this,
+            new PageCollector.Host() {
+              @Override
+              public String url() {
+                return currentUrl;
+              }
+
+              @Override
+              public String title() {
+                String title = browser.getTitle();
+                return title == null ? "" : title;
+              }
+
+              @Override
+              public MediaCandidate currentVideo() {
+                if (detector == null) return null;
+                MediaCandidate chosen =
+                    com.adownloader.app.batch.PageResolver.choose(detector.snapshot());
+                if (chosen == null) return null;
+                MediaCandidate latest = detector.latest(chosen.getIdentityKey());
+                return detector.forDownload(latest == null ? chosen : latest);
+              }
+
+              @Override
+              public void notice(String text) {
+                MainActivity.this.notice(text);
+              }
+            });
     root.requestApplyInsets();
     if (folds != null) folds.refresh();
   }

@@ -90,7 +90,8 @@ public final class RecordsController {
                             .filter(
                                 row ->
                                     row.optString("jobState").equals("FAILED")
-                                        || row.optString("jobState").equals("CANCELED"))
+                                        || row.optString("jobState").equals("CANCELED")
+                                        || row.optString("jobState").equals("NEEDS_REFRESH"))
                             .count();
                     if (failures && count == 0) {
                       Toast.makeText(activity, "정리할 실패·취소 기록이 없습니다.", Toast.LENGTH_SHORT).show();
@@ -101,7 +102,9 @@ public final class RecordsController {
                         R.drawable.ic_download,
                         failures ? "실패·취소 기록 정리" : "다운로드 기록 지우기",
                         failures
-                            ? "실패 및 취소된 다운로드 기록 " + count + "개를 정리할까요?\n완료된 파일과 복구 가능한 작업은 유지됩니다."
+                            ? "실패·취소·차단된 다운로드 기록 "
+                                + count
+                                + "개를 정리할까요?\n받다 만 임시 데이터도 지워집니다. 완료된 파일과 진행 중인 작업은 유지됩니다."
                             : "목록 기록만 지웁니다. 저장한 영상은 유지됩니다.",
                         "취소",
                         failures ? "기록 정리" : "기록 지우기",

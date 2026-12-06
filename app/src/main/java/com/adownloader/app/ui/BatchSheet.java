@@ -263,6 +263,19 @@ public final class BatchSheet {
 
   /** Address input for a batch over several pages (one address per line). */
   public static BottomSheetDialog askPages(Activity activity, java.util.function.Consumer<String> notice) {
+    return askPages(
+        activity,
+        "다음",
+        urls -> {
+          List<Source> sources = new ArrayList<>();
+          for (String url : urls) sources.add(new Source(BatchPlan.pageLabel(url), null, url, android.net.Uri.parse(url).getHost()));
+          show(activity, "여러 페이지 " + urls.size() + "개", sources, notice);
+        });
+  }
+
+  /** The same address input, handing the valid addresses to {@code done} (e.g. a page collection). */
+  public static BottomSheetDialog askPages(
+      Activity activity, String action, java.util.function.Consumer<List<String>> done) {
     LinearLayout root = new LinearLayout(activity);
     root.setOrientation(LinearLayout.VERTICAL);
     int pad = UiSheets.dp(activity, 24);
@@ -298,7 +311,7 @@ public final class BatchSheet {
     body.addView(input, new LinearLayout.LayoutParams(-1, -2));
     var next = new com.google.android.material.button.MaterialButton(activity);
     next.setId(R.id.batch_pages_next);
-    next.setText("다음");
+    next.setText(action);
     root.addView(next, new LinearLayout.LayoutParams(-1, UiSheets.dp(activity, 56)));
     BottomSheetDialog d = UiSheets.show(activity, root, false);
     next.setOnClickListener(
@@ -309,9 +322,7 @@ public final class BatchSheet {
             return;
           }
           d.dismiss();
-          List<Source> sources = new ArrayList<>();
-          for (String url : urls) sources.add(new Source(BatchPlan.pageLabel(url), null, url, android.net.Uri.parse(url).getHost()));
-          show(activity, "여러 페이지 " + urls.size() + "개", sources, notice);
+          done.accept(urls);
         });
     return d;
   }

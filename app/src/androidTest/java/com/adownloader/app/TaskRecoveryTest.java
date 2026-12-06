@@ -165,11 +165,23 @@ public class TaskRecoveryTest {
     TaskManager tasks = launch();
     assertNotNull("batch survives the kill", tasks.store.task(id));
     waitFor("batch completes after restart", 140_000, () -> TaskManager.COMPLETED.equals(tasks.store.task(id).state));
+    // The fixture serves the same bytes at all three addresses: every download completes, and the
+    // batch then keeps that content once (the others are excluded as identical files).
+    int kept = 0;
     for (TaskStore.Item i : tasks.store.items(id)) {
-      assertEquals(TaskManager.DONE, i.state);
+      assertEquals(
+          "job of item " + i.number + " completed after the kill",
+          com.adownloader.app.jobs.DownloadJobStore.State.COMPLETED,
+          DownloadJobs.get(context).store.get(i.job).state);
+      if (TaskManager.DONE.equals(i.state)) kept++;
+      else {
+        assertEquals(TaskManager.EXCLUDED, i.state);
+        assertEquals("DUPLICATE_CONTENT", i.error);
+      }
       assertTrue(MergeFixtures.exists(Uri.parse(i.uri)));
       context.getContentResolver().delete(Uri.parse(i.uri), null, null);
     }
+    assertEquals("identical content kept once", 1, kept);
     Log.i("Adownloader", "TASK_RECOVERY batch after kill completed items=" + tasks.store.items(id).size());
     var jobs = DownloadJobs.get(context).store;
     for (TaskStore.Item i : tasks.store.items(id)) {

@@ -62,6 +62,11 @@ public class BatchIntegrationTest {
   @After
   public void stop() throws Exception {
     if (activity != null) app.runOnMainSync(() -> activity.finish());
+    // The page collection and its panel are kept for the process: start the next test without them.
+    com.adownloader.app.batch.PageCollection.shared().clear();
+    var open = com.adownloader.app.ui.PageCollector.class.getDeclaredField("open");
+    open.setAccessible(true);
+    open.setBoolean(null, false);
     TaskManager tasks = TaskManager.get(context);
     DownloadJobs jobs = DownloadJobs.get(context);
     if (parallelBefore > 0) jobs.setParallelLimit(parallelBefore);
@@ -112,12 +117,20 @@ public class BatchIntegrationTest {
         body = html("<video src='/clip/0.mp4' preload='metadata'></video><video src='/clip/1.mp4' preload='metadata'></video><video src='/clip/2.mp4' preload='metadata'></video>");
       else if (path.matches("/page/[0-9]+\\.html"))
         body = html("<h1>Episode " + path.replaceAll("\\D", "") + "</h1><video src='/clip/" + path.replaceAll("\\D", "") + ".mp4' preload='metadata'></video>");
+      else if (path.matches("/page/same-[a-z]\\.html"))
+        // Different page, different media address, same bytes (like a clip every page carries).
+        body = html("<video src='/same/" + path.charAt("/page/same-".length()) + ".mp4' preload='metadata'></video>");
       else if (path.equals("/page/media-blocked.html")) body = html("<video src='/forbidden/x.mp4' preload='metadata'></video>");
       else if (path.equals("/page/empty.html")) body = html("<p>No video on this page.</p>");
       else if (path.equals("/page/blocked.html") || path.startsWith("/forbidden/")) {
         status = "403 Forbidden";
         type = "text/plain";
         body = "forbidden".getBytes(StandardCharsets.UTF_8);
+      } else if (path.matches("/same/[a-z]\\.mp4")) {
+        type = "video/mp4";
+        try (InputStream asset = app.getContext().getAssets().open("fixtures/merge/c5.mp4")) {
+          body = asset.readAllBytes();
+        }
       } else if (path.matches("/clip/[0-9]+\\.mp4")) {
         // "/clip/12.mp4" → 12 (not "124": the 4 of "mp4" is a digit too).
         int n = Integer.parseInt(path.substring("/clip/".length(), path.length() - ".mp4".length()));
@@ -296,6 +309,120 @@ public class BatchIntegrationTest {
     String text = input.getText().toString();
     assertEquals("Enter typed a new line each time", 8, text.split("\n", -1).length - 1);
     app.runOnMainSync(() -> dialog[0].dismiss());
+  }
+
+  private boolean detected(String clip) throws Exception {
+    for (MediaCandidate c : detector().snapshot()) if (c.getUrl().endsWith(clip)) return true;
+    return false;
+  }
+
+  /**
+   * Browser menu → "여러 페이지 일괄 다운로드" opens a panel beside the page (the page shrinks, it is not
+   * covered); "현재 페이지 추가" on two pages keeps each page's own detected video; start → setup →
+   * the batch downloads exactly those two videos, in the order they were added.
+   */
+  @Test
+  public void collectingPagesWhileBrowsingKeepsEachPagesOwnVideo() throws Exception {
+    com.adownloader.app.batch.PageCollection.shared().clear();
+    launch("/page/1.html");
+    TaskManager tasks = TaskManager.get(context);
+    assertTrue(tasks.waitReady(30_000));
+    UiDevice device = UiDevice.getInstance(app);
+    waitFor("page 1 video detected", 30_000, () -> detected("/clip/1.mp4"));
+    int[] before = new int[2];
+    app.runOnMainSync(() -> {
+      android.view.View g = activity.findViewById(R.id.gecko_host);
+      before[0] = g.getWidth();
+      before[1] = g.getHeight();
+    });
+    device.findObject(By.res("com.adownloader.app", "browser_menu")).click();
+    UiObject2 item = device.wait(Until.findObject(By.text("여러 페이지 일괄 다운로드")), 10_000);
+    assertNotNull(item);
+    item.click();
+    UiObject2 add = device.wait(Until.findObject(By.res("com.adownloader.app", "batch_collect_add")), 10_000);
+    assertNotNull("collection panel opens", add);
+    device.waitForIdle();
+    int[] after = new int[2];
+    app.runOnMainSync(() -> {
+      android.view.View g = activity.findViewById(R.id.gecko_host);
+      after[0] = g.getWidth();
+      after[1] = g.getHeight();
+    });
+    Log.i(TAG, "collector page before=" + Arrays.toString(before) + " after=" + Arrays.toString(after));
+    assertTrue("the page makes room for the panel", after[0] < before[0] || after[1] < before[1]);
+    add.click();
+    waitFor("page 1 collected", 10_000, () -> com.adownloader.app.batch.PageCollection.shared().size() == 1);
+    var f = MainActivity.class.getDeclaredField("browser");
+    f.setAccessible(true);
+    BrowserSessionManager browser = (BrowserSessionManager) f.get(activity);
+    app.runOnMainSync(() -> browser.load(base() + "/page/2.html"));
+    waitFor("page 2 video detected", 30_000, () -> detected("/clip/2.mp4") && !detected("/clip/1.mp4"));
+    Thread.sleep(500);
+    device.findObject(By.res("com.adownloader.app", "batch_collect_add")).click();
+    waitFor("page 2 collected", 10_000, () -> com.adownloader.app.batch.PageCollection.shared().size() == 2);
+    List<com.adownloader.app.batch.PageCollection.Page> collected = com.adownloader.app.batch.PageCollection.shared().pages();
+    assertTrue(collected.get(0).video.getUrl().endsWith("/clip/1.mp4"));
+    assertTrue(collected.get(1).video.getUrl().endsWith("/clip/2.mp4"));
+    device.findObject(By.res("com.adownloader.app", "batch_collect_start")).click();
+    UiObject2 start = device.wait(Until.findObject(By.res("com.adownloader.app", "batch_start_button")), 10_000);
+    assertNotNull("batch setup opens", start);
+    assertTrue(device.findObject(By.res("com.adownloader.app", "batch_summary")).getText().contains("전체 2개"));
+    start.click();
+    waitFor("batch created", 15_000, () -> newestBatch(tasks) != null);
+    long id = newestBatch(tasks).id;
+    waitFor("batch downloaded", 120_000, () -> {
+      String s = tasks.store.task(id).state;
+      return TaskManager.COMPLETED.equals(s) || TaskManager.COMPLETED_WITH_FAILURES.equals(s) || TaskManager.NEEDS_DECISION.equals(s) || TaskManager.MERGE_FAILED.equals(s);
+    });
+    Log.i(TAG, "collector " + facts(tasks, id));
+    List<TaskStore.Item> items = tasks.store.items(id);
+    assertEquals(2, items.size());
+    for (TaskStore.Item i : items) assertEquals(TaskManager.DONE, i.state);
+    assertEquals("each page's own video, in the order added", List.of(1, 2), List.of(colours(Uri.parse(items.get(0).uri), 1).get(0), colours(Uri.parse(items.get(1).uri), 1).get(0)));
+    assertEquals("MULTI_PAGE", tasks.store.task(id).settings.optString("kind"));
+    assertNull("panel closed after starting", device.findObject(By.res("com.adownloader.app", "batch_collect_panel")));
+  }
+
+  /**
+   * Two pages whose videos have different addresses but identical bytes (like a clip every page of a
+   * site plays): the batch keeps that content once and the merge holds each different video once,
+   * in number order. With "merged only" the identical copy is removed.
+   */
+  @Test
+  public void identicalFilesFromDifferentPagesAreMergedOnce() throws Exception {
+    launch("/page/9.html");
+    TaskManager tasks = TaskManager.get(context);
+    assertTrue(tasks.waitReady(30_000));
+    String[] pages = {"/page/1.html", "/page/same-a.html", "/page/same-b.html", "/page/2.html"};
+    List<TaskManager.BatchSource> sources = new ArrayList<>();
+    for (int i = 0; i < pages.length; i++) sources.add(new TaskManager.BatchSource(i + 1, pages[i], null, base() + pages[i]));
+    JSONObject settings = new JSONObject().put("save", "MERGED").put("mergeMode", "AUTO").put("mergeName", "same-content");
+    CountDownLatch created = new CountDownLatch(1);
+    long[] result = {-1};
+    app.runOnMainSync(() -> tasks.createBatch("same-content", settings, sources, (task, queued, dupes) -> {
+      result[0] = task;
+      created.countDown();
+    }));
+    assertTrue(created.await(30, TimeUnit.SECONDS));
+    long id = result[0];
+    waitFor("batch merged", 240_000, () -> {
+      String s = tasks.store.task(id).state;
+      return TaskManager.COMPLETED.equals(s) || TaskManager.MERGE_FAILED.equals(s) || TaskManager.NEEDS_DECISION.equals(s);
+    });
+    Log.i(TAG, "same-content " + facts(tasks, id));
+    assertEquals(TaskManager.COMPLETED, tasks.store.task(id).state);
+    Map<Integer, TaskStore.Item> byNumber = new HashMap<>();
+    for (TaskStore.Item i : tasks.store.items(id)) byNumber.put(i.number, i);
+    // Whichever of the two finished second is the excluded copy.
+    TaskStore.Item a = byNumber.get(2), b = byNumber.get(3);
+    TaskStore.Item copy = TaskManager.EXCLUDED.equals(a.state) ? a : b;
+    assertEquals(TaskManager.EXCLUDED, copy.state);
+    assertEquals("DUPLICATE_CONTENT", copy.error);
+    assertTrue("the copy's file is removed (merged only)", copy.uri.isEmpty());
+    TaskStore.Task merge = child(tasks, id);
+    assertNotNull(merge);
+    assertEquals(TaskManager.COMPLETED, merge.state);
+    assertEquals("each different video once, in number order", List.of(1, 5, 2), colours(Uri.parse(merge.settings.getString("output")), 3));
   }
 
   /** Download popup → batch button → batch setup → start: downloads, then merges in the chosen order. */

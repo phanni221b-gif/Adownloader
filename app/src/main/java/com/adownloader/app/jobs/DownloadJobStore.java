@@ -467,6 +467,14 @@ public final class DownloadJobStore extends SQLiteOpenHelper {
     return state == State.FAILED || state == State.CANCELED;
   }
 
+  /**
+   * What "실패·취소 기록 정리" removes: everything the downloads list counts as a failure, which
+   * includes jobs waiting for the page to be reopened (NEEDS_REFRESH, "사이트 요청 차단").
+   */
+  public static boolean clearableFailure(State state) {
+    return failedOrCanceled(state) || state == State.NEEDS_REFRESH;
+  }
+
   public synchronized void clearTerminal(State state) {
     clearTerminal(state, Collections.emptySet());
   }
@@ -476,14 +484,14 @@ public final class DownloadJobStore extends SQLiteOpenHelper {
       throw new IllegalArgumentException("Not terminal");
     for (Job job : list())
       if (!busy.contains(job.id)
-          && (job.state == state || state == State.FAILED && job.state == State.CANCELED))
+          && (job.state == state || state == State.FAILED && clearableFailure(job.state)))
         clearTerminalRecord(job.id, job.state);
     changed();
   }
 
   public synchronized void clearFailedOrCanceled(long id) {
     Job job = get(id);
-    if (job != null && failedOrCanceled(job.state)) clearTerminalRecord(id, job.state);
+    if (job != null && clearableFailure(job.state)) clearTerminalRecord(id, job.state);
   }
 
   private void clearTerminalRecord(long id, State expected) {
@@ -491,7 +499,7 @@ public final class DownloadJobStore extends SQLiteOpenHelper {
       int deleted =
           getWritableDatabase()
               .delete("jobs", "id=? AND state=?", new String[] {"" + id, expected.name()});
-      if (deleted > 0 && failedOrCanceled(expected))
+      if (deleted > 0 && clearableFailure(expected))
         com.adownloader.app.diagnostics.FailureJournal.get(context).deleteJob(id);
       changed();
     }
