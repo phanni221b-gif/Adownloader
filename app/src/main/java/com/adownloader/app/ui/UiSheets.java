@@ -74,6 +74,12 @@ public final class UiSheets {
                   activityRoot.getHeight() > 0 ? activityRoot.getHeight() : h);
           pane.offset(activityAt[0] - dialogAt[0], activityAt[1] - dialogAt[1]);
           if (!pane.intersect(0, 0, w, h)) pane.set(0, 0, w, h);
+          // A bottom sheet stays at the bottom: with a horizontal hinge it uses the lower part.
+          FoldLayoutController.Geometry fold = FoldLayoutController.geometry(activity);
+          if (fold != null && !fold.vertical && (fold.separating || fold.occluding) && pane.bottom < h) {
+            int hingeBottom = fold.bounds.bottom + activityAt[1] - dialogAt[1];
+            if (hingeBottom > 0 && hingeBottom < h) pane.set(pane.left, hingeBottom, pane.right, h);
+          }
           int statusBar = 0;
           WindowInsets rootInsets = root.getRootWindowInsets();
           if (rootInsets != null)
@@ -94,21 +100,15 @@ public final class UiSheets {
           int[] location = new int[2];
           sheet.getLocationInWindow(location);
           float naturalX = location[0] - sheet.getTranslationX(), naturalY = location[1] - sheet.getTranslationY();
-          // Moved only when a hinge splits the window (half open) and the sheet must sit in one
-          // pane. A Fold lying flat reports a fold too, but nothing is to be avoided: the sheet keeps
-          // the bottom sheet's own position. Moving it there as well fought the sheet's own offset
-          // while its list scrolled and slid it down past the screen.
-          boolean split = pane.left > 0 || pane.top > 0 || pane.right < w || pane.bottom < h;
-          float dx = 0, dy = 0;
-          int state = behavior.getState();
-          if (state == BottomSheetBehavior.STATE_DRAGGING || state == BottomSheetBehavior.STATE_SETTLING) return;
-          if (split && FoldLayoutController.geometry(activity) != null) {
-            dx = pane.exactCenterX() - sheet.getWidth() / 2f - naturalX;
-            dy = pane.bottom - sheet.getHeight() - naturalY;
-            if (naturalY + dy < Math.max(pane.top, statusBar)) dy = Math.max(pane.top, statusBar) - naturalY;
-          }
+          // Only moved sideways, and only when a hinge splits the window (half open like a book):
+          // the sheet then sits in one pane. Vertically it always keeps the bottom sheet's own
+          // position (bottom-anchored, at most the pane's height): moving it up or down as well
+          // fought the sheet's own offset when its list scrolled and pushed it past the screen.
+          boolean split = pane.left > 0 || pane.right < w;
+          float dx = 0;
+          if (split && fold != null) dx = pane.exactCenterX() - sheet.getWidth() / 2f - naturalX;
           sheet.setTranslationX(dx);
-          sheet.setTranslationY(dy);
+          sheet.setTranslationY(0);
         };
     AutoCloseable watch = FoldLayoutController.watch(activity, resize);
     content.addOnAttachStateChangeListener(
