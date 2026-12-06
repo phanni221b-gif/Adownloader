@@ -34,6 +34,7 @@ public final class MainActivity extends AppCompatActivity
   private RecordsController records;
   private SettingsController settings;
   private MediaSheetController mediaSheet;
+  private PageCollector pageCollector;
   private GeckoView geckoView;
   private View root;
   private EditText address;
@@ -280,7 +281,8 @@ public final class MainActivity extends AppCompatActivity
                     int id = item.getItemId();
                     if (browserTools != null && browserTools.handle(id)) return true;
                     if (id == R.id.menu_batch_pages) {
-                      BatchSheet.askPages(this, this::notice);
+                      if (PageCollector.isOpen()) pageCollector.close();
+                      else pageCollector.open();
                       return true;
                     }
                     if (id == R.id.menu_home) browser.load("https://www.google.com");
@@ -311,6 +313,18 @@ public final class MainActivity extends AppCompatActivity
               @Override
               public void batch(java.util.List<MediaCandidate> items, java.util.List<String> labels) {
                 startBatch(items, labels);
+              }
+
+              @Override
+              public boolean collecting() {
+                return PageCollector.isOpen();
+              }
+
+              @Override
+              public void collect(MediaCandidate item, String title) {
+                // The entry's latest request context, exactly as its own download button uses.
+                MediaCandidate current = detector.latest(item.getIdentityKey());
+                pageCollector.addVideo(detector.forDownload(current == null ? item : current), title);
               }
             },
             new MediaSheetController.Page() {
@@ -353,6 +367,31 @@ public final class MainActivity extends AppCompatActivity
         });
     navigation.setSelectedItemId(selected);
     showPage(selected);
+    pageCollector =
+        new PageCollector(
+            this,
+            new PageCollector.Host() {
+              @Override
+              public String url() {
+                return currentUrl;
+              }
+
+              @Override
+              public String title() {
+                String title = browser.getTitle();
+                return title == null ? "" : title;
+              }
+
+              @Override
+              public void openMediaList() {
+                mediaSheet.show(detector.snapshot());
+              }
+
+              @Override
+              public void notice(String text) {
+                MainActivity.this.notice(text);
+              }
+            });
     root.requestApplyInsets();
     if (folds != null) folds.refresh();
   }

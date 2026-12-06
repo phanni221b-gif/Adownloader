@@ -125,7 +125,7 @@ public class TerminalCleanupIntegrationTest {
   }
 
   @Test
-  public void mixedTerminalCleanupRemovesOnlyFailedAndCanceledIncludingAllJobArtifacts()
+  public void mixedTerminalCleanupRemovesFailedCanceledAndBlockedIncludingAllJobArtifacts()
       throws Exception {
     var states =
         List.of(
@@ -167,7 +167,7 @@ public class TerminalCleanupIntegrationTest {
     for (var e : outputs.entrySet()) {
       long id = e.getKey();
       int index = new ArrayList<>(outputs.keySet()).indexOf(id);
-      boolean remove = DownloadJobStore.failedOrCanceled(states.get(index));
+      boolean remove = DownloadJobStore.clearableFailure(states.get(index));
       if (remove) {
         assertNull(store.get(id));
         assertFalse(dirs.get(id).exists());
@@ -187,9 +187,48 @@ public class TerminalCleanupIntegrationTest {
       }
     }
     assertArrayEquals(published, bytes(outputs.get(completed)));
-    assertEquals(7, store.list().size());
+    assertEquals(6, store.list().size());
     store.clearTerminal(DownloadJobStore.State.FAILED);
-    assertEquals(7, store.list().size());
+    assertEquals(6, store.list().size());
+  }
+
+  /**
+   * The downloads tab's "실패·취소 기록 정리" removes every row it counts as a failure, including
+   * blocked jobs waiting for the page (NEEDS_REFRESH), but not the jobs of a batch (listed in their
+   * batch card).
+   */
+  @Test
+  public void failureCleanupRemovesBlockedRowsButKeepsBatchMembers() throws Exception {
+    DownloadJobs jobs = DownloadJobs.get(context);
+    var tasks = com.adownloader.app.tasks.TaskManager.get(context);
+    JSONObject request = new JSONObject().put("url", "https://fixture.test/media");
+    long failed = jobs.store.enqueue("clear-" + UUID.randomUUID(), "VIDEO", "failed", "fixture.test", request);
+    long blocked = jobs.store.enqueue("clear-" + UUID.randomUUID(), "VIDEO", "blocked", "fixture.test", request);
+    long member = jobs.store.enqueue("clear-" + UUID.randomUUID(), "VIDEO", "member", "fixture.test", request);
+    jobs.store.state(failed, DownloadJobStore.State.FAILED, "");
+    jobs.store.state(blocked, DownloadJobStore.State.NEEDS_REFRESH, "ACCESS_BLOCKED");
+    jobs.store.state(member, DownloadJobStore.State.NEEDS_REFRESH, "ACCESS_BLOCKED");
+    long batch =
+        tasks.store.create(
+            com.adownloader.app.tasks.TaskStore.Kind.BATCH, "cleanup", com.adownloader.app.tasks.TaskManager.ACTIVE, null);
+    long item = tasks.store.addItem(batch, 0, 1, "1", "", "", "", null, "", com.adownloader.app.tasks.TaskManager.I_FAILED);
+    tasks.store.link(item, member);
+    try {
+      jobs.clearHistory(DownloadJobStore.State.FAILED);
+      long until = System.currentTimeMillis() + 10_000;
+      while (System.currentTimeMillis() < until
+          && (jobs.store.get(failed) != null || jobs.store.get(blocked) != null)) Thread.sleep(100);
+      assertNull("failed row cleared", jobs.store.get(failed));
+      assertNull("blocked (NEEDS_REFRESH) row cleared", jobs.store.get(blocked));
+      assertNotNull("batch member kept", jobs.store.get(member));
+    } finally {
+      tasks.store.delete(batch);
+      for (long id : new long[] {failed, blocked, member})
+        if (jobs.store.get(id) != null) {
+          jobs.store.state(id, DownloadJobStore.State.CANCELED, "");
+          jobs.store.clearFailedOrCanceled(id);
+        }
+    }
   }
 
   @Test
@@ -275,18 +314,20 @@ public class TerminalCleanupIntegrationTest {
   }
 
   @Test
-  public void busyCanceledJobWaitsForItsWorkerAndRecoverableJobsAreNeverPurged() throws Exception {
+  public void busyCanceledJobWaitsForItsWorkerAndPausedJobsAreNeverPurged() throws Exception {
     long canceled = job(DownloadJobStore.State.CANCELED),
         paused = job(DownloadJobStore.State.PAUSED),
         refresh = job(DownloadJobStore.State.NEEDS_REFRESH);
     File dir = store.directory(canceled);
-    store.clearTerminal(DownloadJobStore.State.FAILED, Set.of(canceled));
+    store.clearTerminal(DownloadJobStore.State.FAILED, Set.of(canceled, refresh));
     assertNotNull(store.get(canceled));
+    assertNotNull("a busy (refreshing) job waits too", store.get(refresh));
     assertTrue(dir.exists());
     store.clearFailedOrCanceled(paused);
-    store.clearFailedOrCanceled(refresh);
     assertNotNull(store.get(paused));
-    assertNotNull(store.get(refresh));
+    // A blocked job waiting for its page is listed as a failure, so its deferred cleanup removes it.
+    store.clearFailedOrCanceled(refresh);
+    assertNull(store.get(refresh));
     store.clearFailedOrCanceled(canceled);
     assertNull(store.get(canceled));
     assertFalse(dir.exists());

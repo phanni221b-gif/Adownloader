@@ -20,6 +20,14 @@ public final class MediaSheetController {
 
     /** Several videos of this page as one batch (entries in the list's order). */
     default void batch(List<MediaCandidate> candidates, List<String> labels) {}
+
+    /** True while the multi-page collection panel is open: entries offer "모음에 추가". */
+    default boolean collecting() {
+      return false;
+    }
+
+    /** This entry, with its title, goes into the multi-page collection. */
+    default void collect(MediaCandidate candidate, String title) {}
   }
 
   /** The page the list belongs to. */
@@ -639,12 +647,17 @@ public final class MediaSheetController {
       holder.download.setEnabled(supported);
       ((TextView) holder.download).setText(supported ? "다운로드" : "미지원");
       holder.download.setOnClickListener(supported ? v -> confirm(item, position) : null);
+      boolean collect = supported && downloader.collecting();
+      holder.collect.setVisibility(collect ? View.VISIBLE : View.GONE);
+      String title = name(item, position);
+      holder.collect.setContentDescription(title + " 모음에 추가");
+      holder.collect.setOnClickListener(collect ? v -> downloader.collect(item, title) : null);
     }
   }
 
   private static final class MediaHolder extends RecyclerView.ViewHolder {
     final TextView title, type, host, info, url;
-    final View details, download;
+    final View details, download, collect;
 
     MediaHolder(View view) {
       super(view);
@@ -655,6 +668,7 @@ public final class MediaSheetController {
       url = view.findViewById(R.id.media_url);
       details = view.findViewById(R.id.media_details);
       download = view.findViewById(R.id.media_download);
+      collect = view.findViewById(R.id.media_collect);
     }
   }
 

@@ -34,6 +34,8 @@ public final class PageResolver {
   private long startedAt, stoppedAt, lastChange;
   private int lastCount = -1;
   private boolean rescanned;
+  /** Per batch: media addresses already chosen for one of its pages. */
+  private final Map<Long, Set<String>> usedMedia = new HashMap<>();
 
   public PageResolver(BrowserSessionManager browser, MediaExtensionManager extension, TaskManager tasks) {
     this.browser = browser;
@@ -115,7 +117,8 @@ public final class PageResolver {
       rescanned = true;
       extension.rescan(worker.session);
     }
-    boolean supported = choose(found) != null;
+    Set<String> used = usedMedia.computeIfAbsent(work.task, k -> new HashSet<>());
+    boolean supported = choose(found, used) != null;
     boolean settled = stoppedAt > 0 && supported && now - lastChange >= SETTLE_MS;
     boolean gaveUp =
         now - startedAt >= PAGE_LIMIT_MS || (stoppedAt > 0 && now - stoppedAt >= AFTER_LOAD_MS);
@@ -123,11 +126,12 @@ public final class PageResolver {
       main.postDelayed(() -> poll(work), 500);
       return;
     }
-    MediaCandidate chosen = choose(found);
+    MediaCandidate chosen = choose(found, used);
     if (chosen != null) {
       MediaCandidate latest = worker.detector.latest(chosen.getIdentityKey());
       MediaCandidate ready = worker.detector.forDownload(latest == null ? chosen : latest);
       int count = CandidateGroups.group(found, CandidateAccess::get).size();
+      used.add(mediaPath(ready.getUrl()));
       tasks.pageResolved(work.item, ready, count);
     } else if (!found.isEmpty())
       // Only protected (encrypted / DRM) media on this page: classified, never downloaded.
@@ -143,10 +147,19 @@ public final class PageResolver {
    * The page's main video: entries grouped like the media list (one per video); a downloadable one
    * seen playing first, then one confirmed by a real media response, then the detector's order.
    */
-  static MediaCandidate choose(List<MediaCandidate> found) {
+  public static MediaCandidate choose(List<MediaCandidate> found) {
+    return choose(found, Collections.emptySet());
+  }
+
+  /**
+   * As {@link #choose(List)}, but a video already chosen for another page of the same batch ranks
+   * below the page's other videos: a clip that every page carries (a promotion or preview that plays
+   * by itself in the hidden page) is not the page's own video.
+   */
+  static MediaCandidate choose(List<MediaCandidate> found, Set<String> usedElsewhere) {
     List<CandidateGroups.Group> groups = CandidateGroups.group(found, CandidateAccess::get);
     MediaCandidate best = null;
-    int bestScore = -1;
+    int bestScore = Integer.MIN_VALUE;
     for (CandidateGroups.Group g : groups) {
       MediaCandidate c = g.primary();
       if (c.getType() == MediaCandidate.MediaType.PROTECTED) continue;
@@ -154,12 +167,25 @@ public final class PageResolver {
       if ("ELEMENT_PLAYING".equals(c.getMetadata().get("playbackState"))) score += 4;
       if (CandidateEvidence.of(c) == CandidateEvidence.VERIFIED_RESPONSE) score += 2;
       if (c.getType() != MediaCandidate.MediaType.AUDIO) score += 1;
+      if (usedElsewhere.contains(mediaPath(c.getUrl()))) score -= 16;
       if (score > bestScore) {
         best = c;
         bestScore = score;
       }
     }
     return best;
+  }
+
+  /** A media address without fragment, host in lower case, to recognise the same media across pages. */
+  static String mediaPath(String url) {
+    try {
+      java.net.URI uri = new java.net.URI(url);
+      return (uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT))
+          + uri.getRawPath()
+          + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
+    } catch (Exception invalid) {
+      return url;
+    }
   }
 
   public void close() {

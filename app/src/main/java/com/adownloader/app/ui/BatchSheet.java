@@ -187,8 +187,7 @@ public final class BatchSheet {
       settings
           .put("save", save.name())
           .put("sort", sort.name())
-          .put("mergeMode", mode.name())
-          .put("mergeName", title);
+          .put("mergeMode", mode.name());
     } catch (Exception ignored) {
     }
     dialog.dismiss();
@@ -262,32 +261,56 @@ public final class BatchSheet {
   }
 
   /** Address input for a batch over several pages (one address per line). */
-  public static void askPages(Activity activity, java.util.function.Consumer<String> notice) {
+  public static BottomSheetDialog askPages(Activity activity, java.util.function.Consumer<String> notice) {
+    return askPages(
+        activity,
+        "다음",
+        urls -> {
+          List<Source> sources = new ArrayList<>();
+          for (String url : urls) sources.add(new Source(BatchPlan.pageLabel(url), null, url, android.net.Uri.parse(url).getHost()));
+          show(activity, "여러 페이지 " + urls.size() + "개", sources, notice);
+        });
+  }
+
+  /** The same address input, handing the valid addresses to {@code done} (e.g. a page collection). */
+  public static BottomSheetDialog askPages(
+      Activity activity, String action, java.util.function.Consumer<List<String>> done) {
     LinearLayout root = new LinearLayout(activity);
     root.setOrientation(LinearLayout.VERTICAL);
     int pad = UiSheets.dp(activity, 24);
     root.setPadding(pad, pad, pad, pad);
+    // Title, help and the address field scroll and give up height first when the keyboard leaves
+    // too little room (small or landscape screens); the "다음" button below stays on screen.
+    androidx.core.widget.NestedScrollView scroll = new androidx.core.widget.NestedScrollView(activity);
+    scroll.setFillViewport(false);
+    LinearLayout body = new LinearLayout(activity);
+    body.setOrientation(LinearLayout.VERTICAL);
+    scroll.addView(body, new ViewGroup.LayoutParams(-1, -2));
+    root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
     TextView heading = new TextView(activity);
     heading.setText("여러 페이지 일괄 다운로드");
     heading.setTextAppearance(R.style.UiTitle);
-    root.addView(heading);
+    body.addView(heading);
     TextView help = new TextView(activity);
     help.setText("영상이 있는 페이지 주소를 한 줄에 하나씩 입력하세요. 입력한 순서가 기본 번호가 됩니다. 각 페이지를 열어 영상을 찾은 뒤 다운로드하며, 서버가 거부한 페이지는 실패로 분류합니다.");
     help.setTextAppearance(R.style.UiBody);
     help.setPadding(0, UiSheets.dp(activity, 8), 0, UiSheets.dp(activity, 8));
-    root.addView(help);
+    body.addView(help);
     EditText input = new EditText(activity);
     input.setId(R.id.batch_pages_input);
-    input.setMinLines(5);
-    input.setMaxLines(12);
+    // A fixed height that scrolls inside: each typed line keeps the sheet and the "다음" button where
+    // they are, above the keyboard, instead of growing the sheet one line at a time.
+    input.setLines(5);
+    input.setVerticalScrollBarEnabled(true);
+    input.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
     input.setGravity(Gravity.TOP);
     input.setHint("https://example.com/video/1\nhttps://example.com/video/2");
     input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_VARIATION_URI);
     input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-    root.addView(input, new LinearLayout.LayoutParams(-1, -2));
+    body.addView(input, new LinearLayout.LayoutParams(-1, -2));
     var next = new com.google.android.material.button.MaterialButton(activity);
     next.setId(R.id.batch_pages_next);
-    next.setText("다음");
+    next.setText(action);
     root.addView(next, new LinearLayout.LayoutParams(-1, UiSheets.dp(activity, 56)));
     BottomSheetDialog d = UiSheets.show(activity, root, false);
     next.setOnClickListener(
@@ -298,9 +321,8 @@ public final class BatchSheet {
             return;
           }
           d.dismiss();
-          List<Source> sources = new ArrayList<>();
-          for (String url : urls) sources.add(new Source(BatchPlan.pageLabel(url), null, url, android.net.Uri.parse(url).getHost()));
-          show(activity, "여러 페이지 " + urls.size() + "개", sources, notice);
+          done.accept(urls);
         });
+    return d;
   }
 }

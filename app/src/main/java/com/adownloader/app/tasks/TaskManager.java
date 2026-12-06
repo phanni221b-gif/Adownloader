@@ -176,7 +176,14 @@ public final class TaskManager {
           long id = -1;
           int queued = 0, duplicates = 0;
           try {
-            settings.put("kind", sources.isEmpty() || sources.get(0).candidate != null ? "SINGLE_PAGE" : "MULTI_PAGE");
+            // One page's videos, or several pages (by address, or collected with their videos).
+            Set<String> pagesOfBatch = new HashSet<>();
+            boolean addressOnly = false;
+            for (BatchSource s : sources) {
+              if (s.candidate == null) addressOnly = true;
+              pagesOfBatch.add(BatchPlan.pageKey(s.candidate != null ? s.candidate.getPageUrl() : s.page));
+            }
+            settings.put("kind", !addressOnly && pagesOfBatch.size() <= 1 ? "SINGLE_PAGE" : "MULTI_PAGE");
             id = store.create(TaskStore.Kind.BATCH, title, ACTIVE, settings);
             Set<String> seenMedia = new HashSet<>(), seenPages = new HashSet<>();
             int position = 0;
@@ -332,6 +339,7 @@ public final class TaskManager {
       if (task.kind != TaskStore.Kind.BATCH || CANCELED.equals(task.state)) continue;
       List<TaskStore.Item> items = store.items(task.id);
       for (TaskStore.Item item : items) mirror(item);
+      dropSameContent(task, store.items(task.id));
       items = store.items(task.id);
       int total = 0, done = 0, failed = 0, active = 0, percentSum = 0;
       for (TaskStore.Item i : items) {
@@ -363,6 +371,38 @@ public final class TaskManager {
       if (ACTIVE.equals(state) && total == 0) state = COMPLETED_WITH_FAILURES;
       store.task(task.id, state, MERGING.equals(state) ? null : phase, percent, null);
       store.report(task.id, TaskDiagnostics.batch(task, items));
+    }
+  }
+
+  /**
+   * The same video can sit behind different addresses on different pages (a clip every page plays,
+   * an address carrying a per-page value), so finished items are also compared by content: a file
+   * byte-identical to another finished item's is excluded (the content is kept once) and never
+   * merged twice. With "merged only" its file, a copy of the kept one, is removed.
+   */
+  private void dropSameContent(TaskStore.Task task, List<TaskStore.Item> items) {
+    Map<String, TaskStore.Item> first = new HashMap<>();
+    boolean mergedOnly = "MERGED".equals(task.settings.optString("save"));
+    for (TaskStore.Item i : items) {
+      if (!DONE.equals(i.state) || i.uri.isEmpty()) continue;
+      String print = ContentPrint.quick(context, i, store);
+      if (print == null) continue;
+      TaskStore.Item kept = first.get(print);
+      if (kept == null) {
+        first.put(print, i);
+        continue;
+      }
+      // Same size and same sampled blocks: confirm on the whole file before treating it as a copy.
+      String whole = ContentPrint.full(context, kept, store);
+      if (whole == null || !whole.equals(ContentPrint.full(context, i, store))) continue;
+      store.item(i.id, EXCLUDED, "DUPLICATE_CONTENT", 100, -1, -2);
+      if (mergedOnly)
+        try {
+          context.getContentResolver().delete(Uri.parse(i.uri), null, null);
+          store.itemUri(i.id, "", -1);
+        } catch (RuntimeException kept_) {
+          // Left in place; it is excluded either way.
+        }
     }
   }
 
@@ -551,7 +591,8 @@ public final class TaskManager {
       JSONObject settings =
           new JSONObject()
               .put("mode", s.optString("mergeMode", MergePlanner.Mode.AUTO.name()))
-              .put("name", s.optString("mergeName", t.title))
+              // Named after the first video that goes into it (the first in the chosen order).
+              .put("name", s.optString("mergeName", sources.get(0).label.isBlank() ? t.title : sources.get(0).label))
               .put("relativePath", s.optString("relativePath", "Movies/Adownloader/"))
               // "Merged only": the parts are removed, but only after the merged file is verified.
               .put("deleteSources", save == BatchPlan.Save.MERGED);

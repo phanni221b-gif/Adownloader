@@ -457,7 +457,7 @@ public class UiFlowTest {
   }
 
   @Test
-  public void cleanupMenuConfirmsFailedAndCanceledOnlyAndCancelKeepsRecords() throws Exception {
+  public void cleanupMenuConfirmsFailedCanceledAndBlockedAndCancelKeepsRecords() throws Exception {
     var jobs = com.adownloader.app.jobs.DownloadJobs.get(context);
     var store = jobs.store;
     var states =
@@ -491,7 +491,8 @@ public class UiFlowTest {
       var option = device.wait(Until.findObject(By.text("실패·취소 기록 정리")), 5000);
       assertNotNull(option);
       option.click();
-      assertTrue(device.wait(Until.hasObject(By.textContains("기록 4개를 정리할까요?")), 5000));
+      // Failed, canceled and blocked (NEEDS_REFRESH, counted as failures in the list): 5.
+      assertTrue(device.wait(Until.hasObject(By.textContains("기록 5개를 정리할까요?")), 5000));
       snapshot("cleanup-failed-canceled-confirm");
       view("action_cancel").click();
       for (long id : ids) assertNotNull(store.get(id));
@@ -503,8 +504,11 @@ public class UiFlowTest {
       until = System.currentTimeMillis() + 10000;
       while (System.currentTimeMillis() < until && store.get(ids.get(0)) != null) Thread.sleep(50);
       for (int i = 0; i < ids.size(); i++) {
-        if (i < 4) assertNull(store.get(ids.get(i)));
-        else assertEquals(states.get(i), store.get(ids.get(i)).state);
+        var state = states.get(i);
+        boolean removed = state != com.adownloader.app.jobs.DownloadJobStore.State.PAUSED
+            && state != com.adownloader.app.jobs.DownloadJobStore.State.COMPLETED;
+        if (removed) assertNull(store.get(ids.get(i)));
+        else assertEquals(state, store.get(ids.get(i)).state);
       }
       snapshot("cleanup-failed-canceled-result");
     } finally {

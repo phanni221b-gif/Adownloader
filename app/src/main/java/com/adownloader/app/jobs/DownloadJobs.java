@@ -323,13 +323,17 @@ public final class DownloadJobs {
           }
           Set<Long> busy = new HashSet<>(active.keySet());
           busy.addAll(refreshing.keySet());
+          // Jobs that belong to a batch are listed (and retried) inside their batch card, not in
+          // the downloads list this cleanup is for.
+          Set<Long> members = com.adownloader.app.tasks.TaskManager.get(context).store.memberJobs();
           Set<Long> selected = new HashSet<>();
           if (state == DownloadJobStore.State.FAILED)
             for (var job : store.list())
-              if (DownloadJobStore.failedOrCanceled(job.state)) {
+              if (DownloadJobStore.clearableFailure(job.state) && !members.contains(job.id)) {
                 selected.add(job.id);
                 if (busy.contains(job.id)) deferredHistoryCleanup.add(job.id);
               }
+          busy.addAll(members);
           store.clearTerminal(state, busy);
           for (long id : selected) if (store.get(id) == null) cancelHistoryNotification(id);
         });

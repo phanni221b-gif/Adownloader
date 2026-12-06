@@ -7,4 +7,12 @@
     <item name="menu_batch_pages" type="id" />
     <item name="batch_pages_input" type="id" />
     <item name="batch_pages_next" type="id" />
+    <item name="batch_collect_panel" type="id" />
+    <item name="batch_collect_count" type="id" />
+    <item name="batch_collect_add" type="id" />
+    <item name="batch_collect_paste" type="id" />
+    <item name="batch_collect_list" type="id" />
+    <item name="batch_collect_start" type="id" />
+    <item name="batch_collect_clear" type="id" />
+    <item name="batch_collect_close" type="id" />
 </resources>
