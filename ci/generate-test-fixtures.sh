@@ -47,4 +47,6 @@ ffmpeg -y -v error -f lavfi -i "color=c=0xE020E0:s=180x320:r=30" -f lavfi -i "si
 ffmpeg -y -v error -f lavfi -i "color=c=0x20E0E0:s=320x180:r=25" -f lavfi -i "sine=frequency=1100:sample_rate=44100" -t 2 -c:v libx264 -preset ultrafast -g 25 -pix_fmt yuv420p -c:a aac -b:a 64k -ac 1 "$DEST/merge/mono44.mp4"
 # ~50 MB of near-incompressible noise: copied ~90x into one result to exceed 4 GiB (real, decodable).
 ffmpeg -y -v error -f lavfi -i "color=c=gray:s=640x360:r=24,noise=alls=100:allf=t+u" -f lavfi -i "sine=frequency=500:sample_rate=48000" -t 8 -c:v libx264 -preset ultrafast -qp 1 -g 24 -pix_fmt yuv420p -c:a aac -b:a 64k -ac 2 -movflags +faststart "$DEST/merge/noise.mp4"
-ls -l "$DEST/merge"
+# HDR like a phone recording: HEVC Main10 with BT.2020 primaries and HLG transfer, mixed with SDR
+# clips it needs tone mapping to SDR in the compatibility merge.
+ffmpeg -y -v error -f lavfi -i "color=c=0x2040E0:s=320x180:r=30" -f lavfi -i "sine=frequency=1200:sample_rate=48000" -t 2 -c:v libx265 -preset ultrafast -x265-params "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" -pix_fmt yuv420p10le -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -tag:v hvc1 -c:a aac -b:a 64k -ac 2 "$DEST/merge/hdr-hlg.mp4"ls -l "$DEST/merge"

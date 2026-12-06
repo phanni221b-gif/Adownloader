@@ -151,6 +151,32 @@ public class MergeIntegrationTest {
     assertEquals(1, facts[1]);
   }
 
+  /**
+   * A phone's HDR recording (HEVC 10-bit, BT.2020/HLG) between ordinary SDR clips: the compatibility
+   * merge tone maps it to SDR H.264 instead of failing in frame processing, and keeps the order.
+   */
+  @Test
+  public void hdrClipBetweenSdrClipsIsToneMappedIntoTheMerge() throws Exception {
+    List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("hdr-hlg.mp4"), MergeFixtures.file("c1.mp4"));
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result;
+    try {
+      result = run(engine, request(inputs, MergePlanner.Mode.AUTO, "hdr-mix"));
+    } finally {
+      android.util.Log.i("MERGE_FACTS", "hdr-mix report=" + engine.report);
+    }
+    assertEquals(MergePlanner.Method.TRANSCODE, result.method);
+    assertEquals("video/avc", MergeFixtures.videoMime(result.output));
+    JSONObject transcode = engine.report.getJSONObject("transcode");
+    assertEquals("the HDR clip is recognised", 1, transcode.getInt("hdrClips"));
+    assertNotEquals("tone mapped, not kept as HDR", "KEEP", transcode.getString("hdrMode"));
+    List<Integer> colours = coloursAt(result.output, midpoints(3, 2_000_000));
+    assertEquals("order kept: first clip", 0, (int) colours.get(0));
+    assertEquals("order kept: last clip", 1, (int) colours.get(2));
+    long[] facts = MergeFixtures.facts(result.output);
+    assertEquals(6_000_000, facts[0], 400_000);
+  }
+
   @Test
   public void differentResolutionsBecomeOneSizeWithoutUpscalingTheResult() throws Exception {
     List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("wide.mp4"));
