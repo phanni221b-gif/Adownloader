@@ -41,6 +41,8 @@ public final class BatchSheet {
   private final List<BatchPlan.Entry> entries = new ArrayList<>();
   private final List<BatchPlan.Entry> shown = new ArrayList<>();
   private final java.util.function.Consumer<String> notice;
+  /** Told which sources went into the batch once it exists (may be null). */
+  private java.util.function.BiConsumer<Long, List<Source>> created;
   private BatchPlan.Sort sort = BatchPlan.Sort.NUMBER_ASC;
   private BatchPlan.Save save = BatchPlan.Save.EACH;
   private MergePlanner.Mode mode = MergePlanner.Mode.AUTO;
@@ -57,7 +59,17 @@ public final class BatchSheet {
 
   public static void show(
       Activity activity, String title, List<Source> sources, java.util.function.Consumer<String> notice) {
+    show(activity, title, sources, notice, null);
+  }
+
+  public static void show(
+      Activity activity,
+      String title,
+      List<Source> sources,
+      java.util.function.Consumer<String> notice,
+      java.util.function.BiConsumer<Long, List<Source>> created) {
     BatchSheet sheet = new BatchSheet(activity, title, notice);
+    sheet.created = created;
     for (Source s : sources) {
       String key = s.candidate != null ? s.candidate.getIdentityKey() : BatchPlan.pageKey(s.page);
       sheet.entries.add(new BatchPlan.Entry(key, s.label, 0, s));
@@ -178,8 +190,10 @@ public final class BatchSheet {
     List<BatchPlan.Entry> chosen = BatchPlan.chosen(shown);
     if (chosen.isEmpty()) return;
     List<TaskManager.BatchSource> sources = new ArrayList<>();
+    List<Source> used = new ArrayList<>();
     for (BatchPlan.Entry e : chosen) {
       Source s = (Source) e.ref;
+      used.add(s);
       sources.add(new TaskManager.BatchSource(e.number, e.label, s.candidate, s.page));
     }
     JSONObject settings = new JSONObject();
@@ -197,6 +211,8 @@ public final class BatchSheet {
             settings,
             sources,
             (task, queued, dupes) -> {
+              // Recorded even if the screen went away meanwhile.
+              if (task > 0 && created != null) created.accept(task, used);
               if (activity.isDestroyed()) return;
               if (task <= 0) notice.accept("일괄 다운로드를 시작하지 못했습니다.");
               else

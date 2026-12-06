@@ -31,6 +31,45 @@ public final class PageCollector {
   }
 
   private static boolean open;
+  private static boolean kept;
+  private static java.lang.ref.WeakReference<PageCollector> current = new java.lang.ref.WeakReference<>(null);
+  private static final java.util.concurrent.atomic.AtomicBoolean reconciling = new java.util.concurrent.atomic.AtomicBoolean();
+
+  /**
+   * Once per process: the collection is read from (and kept in) app storage, and follows the batches
+   * started from it: a completed batch (merge included) takes its entries out, a canceled or deleted
+   * one gives them back to the list.
+   */
+  public static void keep(android.content.Context context) {
+    android.content.Context app = context.getApplicationContext();
+    PageCollection.shared().attach(new com.adownloader.app.batch.PageCollectionFile(app));
+    if (kept) return;
+    kept = true;
+    com.adownloader.app.tasks.TaskStore.observe(() -> reconcile(app));
+    reconcile(app);
+  }
+
+  private static void reconcile(android.content.Context app) {
+    if (!reconciling.compareAndSet(false, true)) return;
+    com.adownloader.app.tasks.TaskManager tasks = com.adownloader.app.tasks.TaskManager.get(app);
+    tasks.execute(
+        () -> {
+          reconciling.set(false);
+          boolean changed =
+              PageCollection.shared()
+                  .reconcile(
+                      id -> {
+                        com.adownloader.app.tasks.TaskStore.Task t = tasks.store.task(id);
+                        if (t == null || com.adownloader.app.tasks.TaskManager.CANCELED.equals(t.state))
+                          return PageCollection.BatchOutcome.GONE;
+                        return com.adownloader.app.tasks.TaskManager.COMPLETED.equals(t.state)
+                            ? PageCollection.BatchOutcome.COMPLETED
+                            : PageCollection.BatchOutcome.RUNNING;
+                      });
+          PageCollector shown = current.get();
+          if (changed && shown != null && !shown.activity.isDestroyed()) shown.activity.runOnUiThread(shown::render);
+        });
+  }
 
   private final Activity activity;
   private final Host host;
@@ -43,6 +82,8 @@ public final class PageCollector {
   public PageCollector(Activity activity, Host host) {
     this.activity = activity;
     this.host = host;
+    current = new java.lang.ref.WeakReference<>(this);
+    keep(activity);
     // A rebuilt screen (rotation, folding) shows the panel again if it was open.
     if (open) activity.findViewById(R.id.gecko_host).post(this::show);
   }
@@ -225,12 +266,14 @@ public final class PageCollector {
     }
     if (open) show();
   }
+
   private void render() {
     if (panel == null) return;
     List<PageCollection.Page> all = pages.pages();
+    int waiting = pages.waiting().size();
     count.setText(all.size() + "개");
-    start.setEnabled(!all.isEmpty());
-    start.setText(all.isEmpty() ? "일괄 다운로드 시작" : "일괄 다운로드 시작 (" + all.size() + ")");
+    start.setEnabled(waiting > 0);
+    start.setText(waiting == 0 ? "일괄 다운로드 시작" : "일괄 다운로드 시작 (" + waiting + ")");
     list.removeAllViews();
     if (all.isEmpty()) {
       TextView empty = new TextView(activity);
@@ -249,7 +292,10 @@ public final class PageCollector {
       TextView text = new TextView(activity);
       String host = android.net.Uri.parse(p.url).getHost();
       text.setText(
-          "#" + (i + 1) + "  " + p.label() + "\n" + (p.video != null ? "영상 선택됨" : "주소만 · 시작 후 페이지에서 찾기") + (host == null ? "" : " · " + host));
+          "#" + (i + 1) + "  " + p.label() + "\n"
+              + (p.batch > 0 ? "일괄 작업 진행 중 · 완료되면 목록에서 빠집니다" : p.video != null ? "영상 선택됨" : "주소만 · 시작 후 페이지에서 찾기")
+              + (host == null ? "" : " · " + host));
+      if (p.batch > 0) text.setAlpha(0.6f);
       text.setTextAppearance(R.style.UiBody);
       text.setTextColor(activity.getColor(R.color.ink));
       text.setMaxLines(2);
@@ -271,14 +317,27 @@ public final class PageCollector {
   }
 
   private void startBatch() {
-    List<PageCollection.Page> all = pages.pages();
-    if (all.isEmpty()) return;
+    List<PageCollection.Page> waiting = pages.waiting();
+    if (waiting.isEmpty()) return;
     List<BatchSheet.Source> sources = new ArrayList<>();
-    for (PageCollection.Page p : all)
-      sources.add(new BatchSheet.Source(p.label(), p.video, p.url, android.net.Uri.parse(p.url).getHost()));
-    // The setup sheet takes over (order, selection, save mode); the collection starts over.
-    pages.clear();
+    Map<BatchSheet.Source, String> ids = new IdentityHashMap<>();
+    for (PageCollection.Page p : waiting) {
+      BatchSheet.Source s = new BatchSheet.Source(p.label(), p.video, p.url, android.net.Uri.parse(p.url).getHost());
+      sources.add(s);
+      ids.put(s, p.id);
+    }
+    // The setup sheet takes over (order, selection, save mode). The entries stay in the list until
+    // the batch they went into completes; if it is canceled they can be started again.
     close();
-    BatchSheet.show(activity, "여러 페이지 " + sources.size() + "개", sources, host::notice);
-  }
-}
+    BatchSheet.show(
+        activity,
+        "여러 페이지 " + sources.size() + "개",
+        sources,
+        host::notice,
+        (task, used) -> {
+          List<String> started = new ArrayList<>();
+          for (BatchSheet.Source s : used) if (ids.containsKey(s)) started.add(ids.get(s));
+          pages.started(started, task);
+          render();
+        });
+  }}

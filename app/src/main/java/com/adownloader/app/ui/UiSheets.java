@@ -2,6 +2,7 @@ package com.adownloader.app.ui;
 
 import android.app.Activity;
 import android.view.*;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import com.adownloader.app.R;
 import com.google.android.material.bottomsheet.*;
@@ -43,7 +44,8 @@ public final class UiSheets {
           v.setPadding(left + safe.left, top, right + safe.right, bottom + safe.bottom);
           return insets;
         });
-    dialog.setContentView(content);
+    int[] cap = {0};
+    dialog.setContentView(tall ? capped(activity, content, cap) : content);
     String[] previousBounds = {""};
     Runnable resize =
         () -> {
@@ -74,6 +76,7 @@ public final class UiSheets {
             previousBounds[0] = key;
             behavior.setMaxWidth(Math.min(pane.width(), dp(activity, 640)));
             behavior.setMaxHeight((int) (pane.height() * 0.88f));
+            cap[0] = behavior.getMaxHeight();
             if (tall) content.getLayoutParams().height = ViewGroup.LayoutParams.WRAP_CONTENT;
             content.requestLayout();
           }
@@ -113,6 +116,32 @@ public final class UiSheets {
         });
     dialog.show();
     return dialog;
+  }
+
+  /**
+   * A tall sheet's content is held to the sheet's height once it would be taller: its scrolling part
+   * (the list, weighted in the layout) shrinks and scrolls, and the buttons below it stay on screen
+   * instead of being pushed past the bottom with the rest of a long list.
+   */
+  private static View capped(Activity activity, View content, int[] cap) {
+    FrameLayout frame =
+        new FrameLayout(activity) {
+          @Override
+          protected void onMeasure(int widthSpec, int heightSpec) {
+            int mode = MeasureSpec.getMode(heightSpec), size = MeasureSpec.getSize(heightSpec);
+            int limit = mode == MeasureSpec.UNSPECIFIED ? cap[0] : cap[0] > 0 ? Math.min(size, cap[0]) : size;
+            if (limit > 0) heightSpec = MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST);
+            super.onMeasure(widthSpec, heightSpec);
+            if (limit > 0 && getMeasuredHeight() >= limit) {
+              content.measure(
+                  getChildMeasureSpec(widthSpec, 0, ViewGroup.LayoutParams.MATCH_PARENT),
+                  MeasureSpec.makeMeasureSpec(limit, MeasureSpec.EXACTLY));
+              setMeasuredDimension(getMeasuredWidth(), limit);
+            }
+          }
+        };
+    frame.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    return frame;
   }
 
   public static BottomSheetDialog action(
