@@ -350,8 +350,18 @@ public class BatchIntegrationTest {
       before[1] = g.getHeight();
     });
     device.findObject(By.res("com.adownloader.app", "browser_menu")).click();
-    UiObject2 item = device.wait(Until.findObject(By.text("여러 페이지 일괄 다운로드")), 10_000);
-    assertNotNull(item);
+    BySelector entry = By.text("여러 페이지 일괄 다운로드");
+    UiObject2 item = device.wait(Until.findObject(entry), 3_000);
+    if (item == null) {
+      // The last menu entry: on a short screen the menu scrolls.
+      UiObject2 menu = device.wait(Until.findObject(By.scrollable(true)), 5_000);
+      assertNotNull("browser menu is open", menu);
+      for (int i = 0; i < 6 && item == null; i++) {
+        menu.scroll(Direction.DOWN, 1f);
+        item = device.findObject(entry);
+      }
+    }
+    assertNotNull("menu offers 여러 페이지 일괄 다운로드", item);
     item.click();
     assertNotNull("collection panel opens", device.wait(Until.findObject(By.res("com.adownloader.app", "batch_collect_panel")), 10_000));
     device.waitForIdle();
