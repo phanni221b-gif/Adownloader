@@ -53,46 +53,62 @@ public final class UiSheets {
               activity.getWindowManager().getCurrentWindowMetrics().getBounds();
           View sheet = dialog.findViewById(com.google.android.material.R.id.design_bottom_sheet);
           if (sheet == null) return;
-          android.graphics.Rect visible = new android.graphics.Rect();
-          sheet.getWindowVisibleDisplayFrame(visible);
-          // The keyboard is already handled as bottom padding inside the sheet, which stays anchored
-          // to the bottom of the window. The visible frame shrinks while the keyboard is open, so add
-          // the keyboard back: otherwise the first relayout after it opens (a typed newline, say)
-          // caps the sheet at the shrunken height and slides it down behind the keyboard.
-          int keyboard = 0;
-          WindowInsets rootInsets = sheet.getRootWindowInsets();
-          if (rootInsets != null && rootInsets.isVisible(WindowInsets.Type.ime()))
-            keyboard = rootInsets.getInsets(WindowInsets.Type.ime()).bottom;
-          int height =
-              Math.min(
-                  bounds.height(),
-                  visible.bottom > 0 ? visible.bottom + keyboard : bounds.height());
+          // Everything in the dialog window's own coordinates. The sheet is anchored to the bottom of
+          // that window and pads the navigation bar and the keyboard itself, so its space is the
+          // whole window (the keyboard does not shrink it: shrinking would slide the sheet down
+          // behind the keyboard on the next relayout). Mixing in screen coordinates (the visible
+          // display frame) pushed the sheet down by the window's offset on fold screens, past the
+          // bottom of the screen.
+          View root = sheet.getRootView();
+          int w = root.getWidth() > 0 ? root.getWidth() : bounds.width();
+          int h = root.getHeight() > 0 ? root.getHeight() : bounds.height();
+          View activityRoot = activity.getWindow().getDecorView();
+          int[] activityAt = new int[2], dialogAt = new int[2];
+          activityRoot.getLocationOnScreen(activityAt);
+          root.getLocationOnScreen(dialogAt);
+          // The fold's panes are in the activity window's coordinates; moved into the dialog's.
           android.graphics.Rect pane =
-              FoldLayoutController.sheetPane(activity, bounds.width(), height);
+              FoldLayoutController.sheetPane(
+                  activity,
+                  activityRoot.getWidth() > 0 ? activityRoot.getWidth() : w,
+                  activityRoot.getHeight() > 0 ? activityRoot.getHeight() : h);
+          pane.offset(activityAt[0] - dialogAt[0], activityAt[1] - dialogAt[1]);
+          if (!pane.intersect(0, 0, w, h)) pane.set(0, 0, w, h);
+          // A bottom sheet stays at the bottom: with a horizontal hinge it uses the lower part.
+          FoldLayoutController.Geometry fold = FoldLayoutController.geometry(activity);
+          if (fold != null && !fold.vertical && (fold.separating || fold.occluding) && pane.bottom < h) {
+            int hingeBottom = fold.bounds.bottom + activityAt[1] - dialogAt[1];
+            if (hingeBottom > 0 && hingeBottom < h) pane.set(pane.left, hingeBottom, pane.right, h);
+          }
+          int statusBar = 0;
+          WindowInsets rootInsets = root.getRootWindowInsets();
+          if (rootInsets != null)
+            statusBar =
+                rootInsets.getInsets(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
+          int room = pane.bottom - Math.max(pane.top, statusBar);
           String key =
-              pane.toString() + ":" + activity.getResources().getDisplayMetrics().densityDpi;
+              pane.toString() + ":" + room + ":" + activity.getResources().getDisplayMetrics().densityDpi;
           BottomSheetBehavior<?> behavior = dialog.getBehavior();
           if (!key.equals(previousBounds[0])) {
             previousBounds[0] = key;
             behavior.setMaxWidth(Math.min(pane.width(), dp(activity, 640)));
-            behavior.setMaxHeight((int) (pane.height() * 0.88f));
+            behavior.setMaxHeight(Math.min((int) (pane.height() * 0.88f), room));
             cap[0] = behavior.getMaxHeight();
             if (tall) content.getLayoutParams().height = ViewGroup.LayoutParams.WRAP_CONTENT;
             content.requestLayout();
           }
           int[] location = new int[2];
           sheet.getLocationInWindow(location);
-          if (FoldLayoutController.geometry(activity) != null) {
-            sheet.setTranslationX(
-                pane.exactCenterX()
-                    - sheet.getWidth() / 2f
-                    - (location[0] - sheet.getTranslationX()));
-            sheet.setTranslationY(
-                pane.bottom - sheet.getHeight() - (location[1] - sheet.getTranslationY()));
-          } else {
-            sheet.setTranslationX(0);
-            sheet.setTranslationY(0);
-          }
+          float naturalX = location[0] - sheet.getTranslationX(), naturalY = location[1] - sheet.getTranslationY();
+          // Only moved sideways, and only when a hinge splits the window (half open like a book):
+          // the sheet then sits in one pane. Vertically it always keeps the bottom sheet's own
+          // position (bottom-anchored, at most the pane's height): moving it up or down as well
+          // fought the sheet's own offset when its list scrolled and pushed it past the screen.
+          boolean split = pane.left > 0 || pane.right < w;
+          float dx = 0;
+          if (split && fold != null) dx = pane.exactCenterX() - sheet.getWidth() / 2f - naturalX;
+          sheet.setTranslationX(dx);
+          sheet.setTranslationY(0);
         };
     AutoCloseable watch = FoldLayoutController.watch(activity, resize);
     content.addOnAttachStateChangeListener(
