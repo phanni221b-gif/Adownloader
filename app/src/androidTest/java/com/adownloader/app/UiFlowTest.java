@@ -472,7 +472,14 @@ public class UiFlowTest {
     assertTrue(device.hasObject(By.res("com.adownloader.app", "popup_site_input")));
     device.findObject(By.text("취소")).click();
     assertEquals(2, policy.all().size());
-    device.findObject(By.desc(origin + " 삭제")).click();
+    device.waitForIdle();
+    // The "삭제" button in the row that shows this site.
+    UiObject2 title = device.wait(Until.findObject(By.text(origin)), 5000);
+    assertNotNull(title);
+    UiObject2 row = title.getParent().getParent();
+    UiObject2 delete = row.findObject(By.text("삭제"));
+    assertNotNull("delete button in the row of " + origin, delete);
+    delete.click();
     assertTrue(device.wait(Until.gone(By.text(origin)), 5000));
     assertNull(policy.rule(origin));
     assertEquals(1, policy.all().size());
