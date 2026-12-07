@@ -248,6 +248,117 @@ public class MergeIntegrationTest {
     assertTrue("skew " + skew, skew <= 250_000);
   }
 
+  /** Published (not pending) display name of a result, or null when it is missing or still pending. */
+  private String publishedName(Uri uri) {
+    try (android.database.Cursor c =
+        context
+            .getContentResolver()
+            .query(uri, new String[] {android.provider.MediaStore.MediaColumns.DISPLAY_NAME, android.provider.MediaStore.MediaColumns.IS_PENDING}, null, null, null)) {
+      return c != null && c.moveToFirst() && c.getInt(1) == 0 ? c.getString(0) : null;
+    }
+  }
+
+  private static int utf8(String s) {
+    return s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+  }
+
+  @Test
+  public void longKoreanNameAndTheSameNameTwiceAreSavedAndVisible() throws Exception {
+    // A page title as a merge name: 120 Korean characters (360 bytes) and an emoji.
+    String title = "가나다라마바사아자차카타파하".repeat(9).substring(0, 120) + " 🎬";
+    // What the provider does with such a name when nothing shortens it (logged, not asserted).
+    android.content.ContentValues values = new android.content.ContentValues();
+    values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, title + ".mp4");
+    values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+    values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, FOLDER);
+    values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+    String probe;
+    try {
+      Uri raw = context.getContentResolver().insert(android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+      try (java.io.InputStream in = context.getContentResolver().openInputStream(MergeFixtures.file("c0.mp4"));
+          java.io.OutputStream out = context.getContentResolver().openOutputStream(raw, "w")) {
+        in.transferTo(out);
+      }
+      android.content.ContentValues done = new android.content.ContentValues();
+      done.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+      context.getContentResolver().update(raw, done, null, null);
+      probe = "published bytes=" + (publishedName(raw) == null ? -1 : utf8(publishedName(raw)));
+    } catch (Exception e) {
+      probe = MergeEngine.describe(e, title);
+    }
+    Log.i("Adownloader", "MERGE_FACTS long-name provider probe (360+ byte name): " + probe);
+    MergeFixtures.deleteFolder(FOLDER);
+
+    List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("wide.mp4"));
+    MergeEngine first = new MergeEngine(context);
+    MergeEngine.Result a = run(first, request(inputs, MergePlanner.Mode.AUTO, title));
+    MergeEngine second = new MergeEngine(context);
+    MergeEngine.Result b = run(second, request(inputs, MergePlanner.Mode.AUTO, title));
+    String nameA = publishedName(a.output), nameB = publishedName(b.output);
+    Log.i("Adownloader", "MERGE_FACTS long-name bytes=" + (nameA == null ? -1 : utf8(nameA)) + "," + (nameB == null ? -1 : utf8(nameB)));
+    assertNotNull("first result is published", nameA);
+    assertNotNull("second result with the same name is published", nameB);
+    assertNotEquals(nameA, nameB);
+    assertTrue(utf8(nameA) <= 200 && utf8(nameB) <= 200);
+    assertTrue("the name keeps the title's start", nameA.startsWith("가나다라마바사아자차카타파하"));
+    assertEquals("NAME", first.report.getString("publishedAs"));
+    assertEquals(2, MergeFixtures.rowsIn(FOLDER));
+  }
+
+  @Test
+  public void whenTheProviderRefusesToPublishTheVerifiedResultIsSavedUnderAShortName() throws Exception {
+    List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("wide.mp4"));
+    String name = "게시 실패 시험 영상 이름";
+    // The provider's rename fails once: the same entry is published under a short name.
+    MergeEngine.Request once = request(inputs, MergePlanner.Mode.AUTO, name);
+    once.beforePublish = attempt -> {
+      if (attempt == 1) throw new IllegalStateException("Failed to build unique file: /storage/emulated/0/" + FOLDER + name + ".mp4");
+    };
+    MergeEngine e1 = new MergeEngine(context);
+    MergeEngine.Result r1 = run(e1, once);
+    Log.i("Adownloader", "PUBLISH_TEST once attempts=" + e1.report.optJSONArray("publishAttempts") + " as=" + e1.report.optString("publishedAs"));
+    assertEquals("SHORT_NAME", e1.report.getString("publishedAs"));
+    String n1 = publishedName(r1.output);
+    assertNotNull(n1);
+    assertTrue(n1, n1.startsWith(name));
+    String detail = e1.report.getJSONArray("publishAttempts").getJSONObject(0).getString("result");
+    assertTrue(detail, detail.startsWith("IllegalStateException"));
+    assertFalse("no path or name in the diagnostic: " + detail, detail.contains("/storage") || detail.contains(name));
+    assertEquals(1, MergeFixtures.rowsIn(FOLDER));
+    MergeFixtures.deleteFolder(FOLDER);
+
+    // It fails twice: the verified file is written again as a new entry; the first copy is removed.
+    MergeEngine.Request twice = request(inputs, MergePlanner.Mode.AUTO, name);
+    twice.beforePublish = attempt -> {
+      if (attempt < 3) throw new IllegalStateException("rename failed");
+    };
+    MergeEngine e2 = new MergeEngine(context);
+    Log.i("Adownloader", "PUBLISH_TEST once checked");
+    MergeEngine.Result r2 = run(e2, twice);
+    Log.i("Adownloader", "PUBLISH_TEST twice attempts=" + e2.report.optJSONArray("publishAttempts") + " as=" + e2.report.optString("publishedAs"));
+    assertEquals("NEW_ENTRY", e2.report.getString("publishedAs"));
+    assertNotNull(publishedName(r2.output));
+    assertEquals(1, MergeFixtures.rowsIn(FOLDER));
+    assertEquals(List.of(0, 2), coloursAt(r2.output, midpoints(2, 2_000_000)));
+    MergeFixtures.deleteFolder(FOLDER);
+
+    // Every attempt fails: a clear failure, nothing left behind.
+    MergeEngine.Request always = request(inputs, MergePlanner.Mode.AUTO, name);
+    always.beforePublish = attempt -> {
+      throw new IllegalStateException("rename failed");
+    };
+    MergeEngine e3 = new MergeEngine(context);
+    try {
+      e3.run(always, (s, p, x) -> {}, new TransferControl());
+      fail();
+    } catch (MergeException e) {
+      assertEquals(MergeException.Stage.SAVE, e.stage);
+      assertEquals("PUBLISH_FAILED", e.code);
+    }
+    assertEquals(3, e3.report.getJSONArray("publishAttempts").length());
+    assertEquals(0, MergeFixtures.rowsIn(FOLDER));
+  }
+
   @Test
   public void notEnoughSpaceIsRefusedBeforeWritingAndOriginalsStayIntact() throws Exception {
     List<Uri> inputs = MergeFixtures.colours(10);

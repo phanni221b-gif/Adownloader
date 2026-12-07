@@ -147,4 +147,5 @@ jobs:
             ui-logcat.txt
             extension-performance.json
             process-recovery-results/
+            focused-results/
 # This workflow never publishes. Signed releases come from release.yml (existing key, certificate-pinned).

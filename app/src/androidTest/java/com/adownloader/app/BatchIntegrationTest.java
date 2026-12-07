@@ -134,6 +134,12 @@ public class BatchIntegrationTest {
         try (InputStream asset = app.getContext().getAssets().open("fixtures/merge/c5.mp4")) {
           body = asset.readAllBytes();
         }
+        if (path.equals("/same/b.mp4")) {
+          // The same video wrapped again: only the container's creation time differs (same size,
+          // different bytes, identical samples), as when a server writes the file per request.
+          int box = indexOf(body, "mvhd".getBytes(StandardCharsets.US_ASCII));
+          for (int k = 0; k < 4; k++) body[box + 8 + k] = (byte) (0x5a + k);
+        }
       } else if (path.matches("/clip/[0-9]+\\.mp4")) {
         // "/clip/12.mp4" → 12 (not "124": the 4 of "mp4" is a digit too).
         int n = Integer.parseInt(path.substring("/clip/".length(), path.length() - ".mp4".length()));
@@ -188,6 +194,15 @@ public class BatchIntegrationTest {
           && !TaskManager.I_QUEUED.equals(third.state) && !TaskManager.DOWNLOADING.equals(third.state)) return;
       Thread.sleep(200);
     }
+  }
+
+  private static int indexOf(byte[] data, byte[] part) {
+    outer:
+    for (int i = 0; i + part.length <= data.length; i++) {
+      for (int k = 0; k < part.length; k++) if (data[i + k] != part[k]) continue outer;
+      return i;
+    }
+    throw new IllegalStateException("not found");
   }
 
   private static byte[] html(String inner) {
@@ -482,9 +497,10 @@ public class BatchIntegrationTest {
   }
 
   /**
-   * Two pages whose videos have different addresses but identical bytes (like a clip every page of a
-   * site plays): the batch keeps that content once and the merge holds each different video once,
-   * in number order. With "merged only" the identical copy is removed.
+   * Two pages whose videos have different addresses and the same encoded video and sound, the second
+   * wrapped with another creation time (like a clip every page of a site plays, written per request):
+   * the batch keeps that content once and the merge holds each different video once, in number
+   * order. With "merged only" the copy is removed.
    */
   @Test
   public void identicalFilesFromDifferentPagesAreMergedOnce() throws Exception {

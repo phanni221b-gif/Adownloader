@@ -381,20 +381,32 @@ public final class TaskManager {
    * merged twice. With "merged only" its file, a copy of the kept one, is removed.
    */
   private void dropSameContent(TaskStore.Task task, List<TaskStore.Item> items) {
-    Map<String, TaskStore.Item> first = new HashMap<>();
+    // Finished items by file size; only items of exactly the same size are compared further.
+    Map<String, List<TaskStore.Item>> bySize = new HashMap<>();
     boolean mergedOnly = "MERGED".equals(task.settings.optString("save"));
     for (TaskStore.Item i : items) {
       if (!DONE.equals(i.state) || i.uri.isEmpty()) continue;
       String print = ContentPrint.quick(context, i, store);
       if (print == null) continue;
-      TaskStore.Item kept = first.get(print);
-      if (kept == null) {
-        first.put(print, i);
+      List<TaskStore.Item> same = bySize.computeIfAbsent(print.substring(0, print.indexOf(':')), k -> new ArrayList<>());
+      boolean copy = false;
+      for (TaskStore.Item kept : same) {
+        // Same bytes (sampled, then confirmed on the whole file) ...
+        if (print.equals(ContentPrint.quick(context, kept, store))) {
+          String whole = ContentPrint.full(context, kept, store);
+          if (whole != null && whole.equals(ContentPrint.full(context, i, store))) copy = true;
+        }
+        // ... or the same encoded video and sound in a container that differs (a creation time).
+        if (!copy) {
+          String media = ContentPrint.media(context, kept, store);
+          if (media != null && media.equals(ContentPrint.media(context, i, store))) copy = true;
+        }
+        if (copy) break;
+      }
+      if (!copy) {
+        same.add(i);
         continue;
       }
-      // Same size and same sampled blocks: confirm on the whole file before treating it as a copy.
-      String whole = ContentPrint.full(context, kept, store);
-      if (whole == null || !whole.equals(ContentPrint.full(context, i, store))) continue;
       store.item(i.id, EXCLUDED, "DUPLICATE_CONTENT", 100, -1, -2);
       if (mergedOnly)
         try {
