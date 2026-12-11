@@ -23,11 +23,27 @@ import org.junit.runner.RunWith;
 public class CaptureQueueIntegrationTest {
   private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
   private TaskManager tasks;
+  /** Tasks this test made: removed afterwards so other tests see the downloads list unchanged. */
+  private final Set<Long> made = new HashSet<>();
 
   @Before
   public void ready() {
     tasks = TaskManager.get(context);
     assertTrue(tasks.waitReady(30_000));
+  }
+
+  @After
+  public void removeTasks() throws Exception {
+    for (long task : made) {
+      tasks.cancel(task);
+      waitFor(
+          "stopped " + task,
+          () -> {
+            TaskStore.Task t = tasks.store.task(task);
+            return t == null || !TaskManager.ACTIVE.equals(t.state);
+          });
+        waitFor("removed " + task, () -> tasks.store.task(task) == null);
+    }
   }
 
   private long create(String page, boolean queued) throws Exception {
@@ -43,6 +59,7 @@ public class CaptureQueueIntegrationTest {
         });
     assertTrue(done.await(20, TimeUnit.SECONDS));
     assertTrue("item created", id.get() > 0);
+    made.add(tasks.store.item(id.get()).task);
     return id.get();
   }
 
@@ -82,7 +99,6 @@ public class CaptureQueueIntegrationTest {
     tasks.captureFailed(id, TaskManager.I_FAILED, "CAPTURE_STALLED");
     SystemClock.sleep(500);
     assertEquals(TaskManager.DONE, item(id).state);
-    tasks.delete(started.task);
   }
 
   @Test
@@ -96,7 +112,6 @@ public class CaptureQueueIntegrationTest {
     tasks.captureDone(id, MergeFixtures.file("noise.mp4").toString(), 1, "");
     SystemClock.sleep(500);
     assertEquals("a canceled capture is not marked saved", TaskManager.I_CANCELED, item(id).state);
-    tasks.delete(task);
   }
 
   @Test
@@ -136,13 +151,12 @@ public class CaptureQueueIntegrationTest {
         });
     assertTrue(done.await(20, TimeUnit.SECONDS));
     assertTrue(created.get() > 0);
+    made.add(created.get());
     List<TaskStore.Item> items = tasks.store.items(created.get());
     assertEquals(2, items.size());
     for (TaskStore.Item i : items) {
       assertEquals(0, i.job);
       assertEquals("page", tasks.store.secret(i.id).optString("origin"));
     }
-    tasks.cancel(created.get());
-    tasks.cancel(queued.task);
   }
 }
