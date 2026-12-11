@@ -438,6 +438,17 @@ public class MergeIntegrationTest {
     List<String> decoder = decoderSizes(result.output);
     Log.i("Adownloader", "MERGE_FACTS plain-join retrieverFrames=" + frames + " decoderOutputSizes=" + decoder);
     assertEquals("a decoder switches to each clip's own size", List.of("320x180", "640x360", "180x320"), decoder);
+    // Each clip is also described by its own sample entry (as 'avc1' / 'hvc1' require), so players
+    // that do not read in-band parameter sets switch too.
+    assertEquals(3, engine.report.getInt("sampleEntries"));
+    try (android.os.ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(result.output, "r")) {
+      java.nio.channels.FileChannel ch = new java.io.FileInputStream(fd.getFileDescriptor()).getChannel();
+      assertEquals(3, com.adownloader.app.merge.Mp4SampleEntries.videoSampleEntryCount(ch));
+      int[] chunks = com.adownloader.app.merge.Mp4SampleEntries.videoChunkEntries(ch);
+      List<Integer> order = new java.util.ArrayList<>();
+      for (int e : chunks) if (order.isEmpty() || order.get(order.size() - 1) != e) order.add(e);
+      assertEquals("chunks use entries 1, 2, 3 in clip order", List.of(1, 2, 3), order);
+    }
     long[] facts = MergeFixtures.facts(result.output);
     assertEquals(6_000_000, facts[0], 300_000);
     long skew = MergeFixtures.maxClipStartSkew(result.output, List.of(0L, 2_000_000L, 4_000_000L), List.of(2_000_000L, 2_000_000L, 2_000_000L));

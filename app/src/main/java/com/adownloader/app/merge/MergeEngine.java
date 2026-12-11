@@ -317,6 +317,17 @@ public final class MergeEngine {
                 }
               },
               join);
+      if (timeline.sampleEntries != null) {
+        // Each clip described by its own sample entry, so players that follow the MP4 rules (not
+        // only those that read in-band parameter sets) switch configuration at each clip.
+        try {
+          StreamCopyMerger.describeClips(fd.getFileDescriptor(), timeline);
+          report.put("sampleEntries", timeline.sampleEntries.size());
+        } catch (java.io.IOException | RuntimeException failed) {
+          // The file is left as the writer made it (in-band parameter sets only); still playable.
+          report.put("sampleEntriesFailed", failed.getClass().getSimpleName() + ": " + failed.getMessage());
+        }
+      }
       fd.getFileDescriptor().sync();
     }
     expectation.starts.clear();
