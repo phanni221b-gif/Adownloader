@@ -447,7 +447,8 @@ public class MergeIntegrationTest {
       int[] chunks = com.adownloader.app.merge.Mp4SampleEntries.videoChunkEntries(ch);
       List<Integer> order = new java.util.ArrayList<>();
       for (int e : chunks) if (order.isEmpty() || order.get(order.size() - 1) != e) order.add(e);
-      assertEquals("chunks use entries 1, 2, 3 in clip order", List.of(1, 2, 3), order);
+      // The first clip's entry is last (Android's reader configures the decoder from the last).
+      assertEquals("each clip uses its own entry, in clip order", List.of(3, 1, 2), order);
     }
     long[] facts = MergeFixtures.facts(result.output);
     assertEquals(6_000_000, facts[0], 300_000);

@@ -118,7 +118,9 @@ final class StreamCopyMerger {
           if (audioIn >= 0) extractor.selectTrack(audioIn);
           MediaFormat clipFormat = extractor.getTrackFormat(videoIn);
           byte[] config = join ? parameterSets(clipFormat) : null;
-          byte[] parameterSets = i > 0 ? config : null;
+          // Every clip's first frame carries its own parameter sets, the first clip's too: a reader
+          // may configure the decoder from any of the sample entries (see below).
+          byte[] parameterSets = config;
           boolean newConfig = false;
           if (describeClips) {
             if (config == null) describeClips = false;
@@ -240,12 +242,19 @@ final class StreamCopyMerger {
         throw new MergeException(MergeException.Stage.MERGE, "MUXER_FINISH_FAILED", failure);
       }
       if (describeClips && configs.size() > 1 && entries.size() == configs.size()) {
-        timeline.sampleEntries = entries;
+        // Android's MP4 reader (MediaExtractor) gives the track the LAST sample entry's parameter
+        // sets, so the first clip's entry goes last: the decoder starts with the first clip's
+        // configuration and switches at the in-band parameter sets of each later clip.
+        int n = configs.size();
+        List<byte[]> ordered = new ArrayList<>(entries.subList(1, n));
+        ordered.add(entries.get(0));
+        timeline.sampleEntries = ordered;
         timeline.runFirstSample = new long[runFirst.size()];
         timeline.runEntry = new int[runFirst.size()];
         for (int r = 0; r < runFirst.size(); r++) {
           timeline.runFirstSample[r] = runFirst.get(r);
-          timeline.runEntry[r] = runConfig.get(r) + 1;
+          int c = runConfig.get(r);
+          timeline.runEntry[r] = c == 0 ? n : c;
         }
       }
       return timeline;
