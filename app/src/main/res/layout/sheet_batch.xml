@@ -30,6 +30,7 @@
                 <com.google.android.material.chip.Chip android:id="@+id/batch_mode_auto" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="병합: 자동" android:checked="true" />
                 <com.google.android.material.chip.Chip android:id="@+id/batch_mode_lossless" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="무손실" />
                 <com.google.android.material.chip.Chip android:id="@+id/batch_mode_compatible" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="호환성 우선" />
+                <com.google.android.material.chip.Chip android:id="@+id/batch_mode_join" style="@style/Widget.Material3.Chip.Filter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="단순 이어붙이기" />
             </com.google.android.material.chip.ChipGroup>
         </LinearLayout>
     </HorizontalScrollView>

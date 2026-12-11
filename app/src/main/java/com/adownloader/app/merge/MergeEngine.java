@@ -69,6 +69,13 @@ public final class MergeEngine {
     public java.util.function.LongSupplier freeSpace;
     /** Test hook: runs before each publish attempt (1, 2, 3) and may throw to imitate the provider. */
     public java.util.function.IntConsumer beforePublish;
+    /** Test hook: runs before the re-encode and may throw to imitate a device codec failure. */
+    public Callable0 beforeTranscode;
+  }
+
+  /** A test hook that may throw. */
+  public interface Callable0 {
+    void run() throws Exception;
   }
 
   public static final class Result {
@@ -131,7 +138,7 @@ public final class MergeEngine {
       begin(MergeException.Stage.STORAGE_CHECK, listener, "저장 공간 확인 중", 11);
       long free = free(request);
       long required =
-          plan.method == MergePlanner.Method.STREAM_COPY
+          plan.method != MergePlanner.Method.TRANSCODE
               ? plan.estimatedBytes + plan.estimatedBytes / 50 + RESERVE
               // The re-encode writes a temporary file first, then copies it to the destination.
               : plan.estimatedBytes * 3 + RESERVE;
@@ -140,72 +147,67 @@ public final class MergeEngine {
         throw new MergeException(MergeException.Stage.STORAGE_CHECK, "STORAGE_INSUFFICIENT");
 
       // 4. Merge.
-      begin(MergeException.Stage.MERGE, listener, plan.method == MergePlanner.Method.STREAM_COPY ? "무손실 병합 중" : "호환성 병합(재인코딩) 중", 12);
+      begin(MergeException.Stage.MERGE, listener, plan.method == MergePlanner.Method.STREAM_COPY ? "무손실 병합 중" : plan.method == MergePlanner.Method.JOIN ? "단순 이어붙이기 중" : "호환성 병합(재인코딩) 중", 12);
       String name = fileName(request.fileName);
       output = create(request.destination, name);
       listener.created(output);
       MergeVerifier.Expectation expectation = new MergeVerifier.Expectation();
       expectation.audio = plan.method == MergePlanner.Method.TRANSCODE ? plan.audio : clips.get(0).hasAudio;
-      expectation.streamCopy = plan.method == MergePlanner.Method.STREAM_COPY;
+      expectation.streamCopy = plan.method != MergePlanner.Method.TRANSCODE;
       long totalInput = 0;
       for (ClipInfo c : clips) totalInput += Math.max(1, c.fileBytes);
       final long inputBytes = totalInput;
-      if (plan.method == MergePlanner.Method.STREAM_COPY) {
-        StreamCopyMerger.Timeline timeline;
-        try (ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(output, "rw")) {
-          if (fd == null) throw new MergeException(MergeException.Stage.MERGE, "OUTPUT_UNAVAILABLE");
-          timeline =
-              StreamCopyMerger.merge(
-                  context,
-                  request.inputs,
-                  clips,
-                  fd.getFileDescriptor(),
-                  control,
-                  new StreamCopyMerger.Listener() {
-                    public void progress(long read) {
-                      listener.stage(MergeException.Stage.MERGE, "무손실 병합 중", 12 + (int) Math.min(75, read * 75 / inputBytes));
-                    }
-
-                    public void checkSpace(long written) throws MergeException {
-                      long now = free(request);
-                      if (now >= 0 && now < RESERVE / 2)
-                        throw new MergeException(MergeException.Stage.MERGE, "STORAGE_LOW_DURING_MERGE");
-                    }
-                  });
-          fd.getFileDescriptor().sync();
-        }
-        for (int i = 0; i < timeline.starts.size(); i++) {
-          long start = timeline.starts.get(i);
-          long end = i + 1 < timeline.starts.size() ? timeline.starts.get(i + 1) : timeline.endUs;
-          expectation.starts.add(start);
-          expectation.lengths.add(end - start);
-        }
-        expectation.durationUs = timeline.endUs;
-        report.put("writtenSampleBytes", timeline.writtenBytes);
+      if (plan.method == MergePlanner.Method.STREAM_COPY || plan.method == MergePlanner.Method.JOIN) {
+        copyClips(request, clips, output, expectation, control, listener, inputBytes, plan.method == MergePlanner.Method.JOIN);
       } else {
         File work = request.workDirectory != null ? request.workDirectory : new File(context.getFilesDir(), "merge-work");
         if (!work.isDirectory() && !work.mkdirs()) throw new MergeException(MergeException.Stage.MERGE, "WORK_DIRECTORY");
         temp = new File(work, "merge-" + System.nanoTime() + ".mp4");
-        JSONObject facts =
-            TranscodeMerger.merge(
-                context,
-                request.inputs,
-                clips,
-                plan,
-                temp,
-                control,
-                percent -> listener.stage(MergeException.Stage.MERGE, "호환성 병합(재인코딩) 중", 12 + percent * 70 / 100));
-        report.put("transcode", facts);
-        long at = 0;
-        for (ClipInfo c : clips) {
-          expectation.starts.add(at);
-          expectation.lengths.add(c.durationUs);
-          at += c.durationUs;
+        JSONObject facts;
+        try {
+          if (request.beforeTranscode != null) request.beforeTranscode.run();
+          facts =
+              TranscodeMerger.merge(
+                  context,
+                  request.inputs,
+                  clips,
+                  plan,
+                  temp,
+                  control,
+                  percent -> listener.stage(MergeException.Stage.MERGE, "호환성 병합(재인코딩) 중", 12 + percent * 70 / 100));
+        } catch (TransferControl.Stopped stopped) {
+          throw stopped;
+        } catch (Exception failed) {
+          String code = failed instanceof MergeException ? ((MergeException) failed).code : "UNEXPECTED_" + failed.getClass().getSimpleName();
+          if (!plan.joinFallback || MergeException.noSpace(failed) || code.startsWith("STORAGE")) throw failed;
+          // The re-encode failed on this device; the clips can still be put one after another as
+          // they are (no re-encoding). The result says so; the reason is kept for diagnostics.
+          report.put(
+              "fallback",
+              new JSONObject().put("from", "TRANSCODE").put("to", "JOIN").put("reason", code).put("detail", describe(failed, request.fileName)));
+          if (temp.exists() && !temp.delete()) temp.deleteOnExit();
+          temp = null;
+          plan.method = MergePlanner.Method.JOIN;
+          report.put("plan", plan.toJson());
+          expectation.audio = clips.get(0).hasAudio;
+          expectation.streamCopy = true;
+          listener.stage(MergeException.Stage.MERGE, "재인코딩 실패 · 단순 이어붙이기로 병합 중", 12);
+          copyClips(request, clips, output, expectation, control, listener, inputBytes, true);
+          facts = null;
         }
-        expectation.durationUs = at;
-        // Copy the finished file to the destination (streamed).
-        listener.stage(MergeException.Stage.MERGE, "결과 파일 저장 중", 83);
-        copy(temp, output, control, request);
+        if (facts != null) {
+          report.put("transcode", facts);
+          long at = 0;
+          for (ClipInfo c : clips) {
+            expectation.starts.add(at);
+            expectation.lengths.add(c.durationUs);
+            at += c.durationUs;
+          }
+          expectation.durationUs = at;
+          // Copy the finished file to the destination (streamed).
+          listener.stage(MergeException.Stage.MERGE, "결과 파일 저장 중", 83);
+          copy(temp, output, control, request);
+        }
       }
 
       // 5. Verify.
@@ -277,6 +279,54 @@ public final class MergeEngine {
       } catch (JSONException impossible) {
       }
     stageStarted = 0;
+  }
+
+  /** Stream copy (or, with {@code join}, a plain join) of every clip into the output. */
+  private void copyClips(
+      Request request,
+      List<ClipInfo> clips,
+      Uri output,
+      MergeVerifier.Expectation expectation,
+      TransferControl control,
+      Listener listener,
+      long inputBytes,
+      boolean join)
+      throws Exception {
+    String phase = join ? "단순 이어붙이기 중" : "무손실 병합 중";
+    StreamCopyMerger.Timeline timeline;
+    try (ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(output, "rw")) {
+      if (fd == null) throw new MergeException(MergeException.Stage.MERGE, "OUTPUT_UNAVAILABLE");
+      timeline =
+          StreamCopyMerger.merge(
+              context,
+              request.inputs,
+              clips,
+              fd.getFileDescriptor(),
+              control,
+              new StreamCopyMerger.Listener() {
+                public void progress(long read) {
+                  listener.stage(MergeException.Stage.MERGE, phase, 12 + (int) Math.min(75, read * 75 / inputBytes));
+                }
+
+                public void checkSpace(long written) throws MergeException {
+                  long now = free(request);
+                  if (now >= 0 && now < RESERVE / 2)
+                    throw new MergeException(MergeException.Stage.MERGE, "STORAGE_LOW_DURING_MERGE");
+                }
+              },
+              join);
+      fd.getFileDescriptor().sync();
+    }
+    expectation.starts.clear();
+    expectation.lengths.clear();
+    for (int i = 0; i < timeline.starts.size(); i++) {
+      long start = timeline.starts.get(i);
+      long end = i + 1 < timeline.starts.size() ? timeline.starts.get(i + 1) : timeline.endUs;
+      expectation.starts.add(start);
+      expectation.lengths.add(end - start);
+    }
+    expectation.durationUs = timeline.endUs;
+    report.put("writtenSampleBytes", timeline.writtenBytes);
   }
 
   long free(Request request) {
