@@ -33,16 +33,11 @@ public class CaptureQueueIntegrationTest {
   }
 
   @After
-  public void removeTasks() throws Exception {
+  public void removeTasks() {
+    // Straight from the store: nothing of these tasks runs (no jobs, no resolver work kept).
     for (long task : made) {
-      tasks.cancel(task);
-      waitFor(
-          "stopped " + task,
-          () -> {
-            TaskStore.Task t = tasks.store.task(task);
-            return t == null || !TaskManager.ACTIVE.equals(t.state);
-          });
-        waitFor("removed " + task, () -> tasks.store.task(task) == null);
+      tasks.store.delete(task);
+      assertNull("removed " + task, tasks.store.task(task));
     }
   }
 
