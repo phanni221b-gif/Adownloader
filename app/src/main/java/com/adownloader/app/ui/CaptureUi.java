@@ -153,7 +153,14 @@ public final class CaptureUi implements AutoCloseable {
           String result;
           try {
             MseCapture.Saved saved = capture.finish(new TransferControl());
-            result = "저장했습니다: Movies/Adownloader/" + saved.name() + " (" + megabytes(saved.bytes()) + ")";
+            result =
+                (saved.raw()
+                        ? "합치기에 실패해 받은 영상 트랙을 그대로 저장했습니다: Movies/Adownloader/"
+                        : "저장했습니다: Movies/Adownloader/")
+                    + saved.name()
+                    + " ("
+                    + megabytes(saved.bytes())
+                    + ")";
           } catch (MseCapture.CaptureException e) {
             result = e.getMessage();
           } catch (com.adownloader.app.download.DownloadError e) {
@@ -168,13 +175,17 @@ public final class CaptureUi implements AutoCloseable {
                     ? "저장 공간이 부족해 파일을 만들지 못했습니다."
                     : "파일을 만들지 못했습니다 (" + e.getClass().getSimpleName() + ").";
           }
-          String text = result;
+          String report = capture.reportName();
+          String text =
+              report == null ? result : result + "\n진단: Download/ADownloader/Diagnostics/" + report;
           handler.post(
               () -> {
                 finishing = false;
                 building.dismiss();
                 if (!closed)
-                  Snackbar.make(activity.findViewById(R.id.app_root), text, Snackbar.LENGTH_LONG).show();
+                  Snackbar.make(activity.findViewById(R.id.app_root), text, 10000)
+                      .setTextMaxLines(4)
+                      .show();
               });
         });
   }
