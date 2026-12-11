@@ -646,11 +646,10 @@ public final class TaskManager {
     List<TaskStore.Task> all = store.tasks();
     Set<Long> picked = new LinkedHashSet<>();
     for (TaskStore.Task t : all) if (!busy(t) && finishedAs(t, failures)) picked.add(t.id);
-    for (TaskStore.Task t : all) {
-      if (t.parent <= 0 || !picked.contains(t.parent)) continue;
-      if (busy(t)) picked.remove(t.parent);
-      else picked.add(t.id);
-    }
+    // A batch with a merge still running or waiting stays. Decide that before taking any merge
+    // task along with its batch, so none is taken with a batch that then stays.
+    for (TaskStore.Task t : all) if (t.parent > 0 && busy(t)) picked.remove(t.parent);
+    for (TaskStore.Task t : all) if (t.parent > 0 && picked.contains(t.parent)) picked.add(t.id);
     List<TaskStore.Task> out = new ArrayList<>();
     for (TaskStore.Task t : all) if (picked.contains(t.id)) out.add(t);
     return out;

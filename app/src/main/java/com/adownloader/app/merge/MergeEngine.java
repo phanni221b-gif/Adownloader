@@ -180,6 +180,8 @@ public final class MergeEngine {
         } catch (Exception failed) {
           String code = failed instanceof MergeException ? ((MergeException) failed).code : "UNEXPECTED_" + failed.getClass().getSimpleName();
           if (!plan.joinFallback || MergeException.noSpace(failed) || code.startsWith("STORAGE")) throw failed;
+          // A cancel that surfaced as a re-encode error stops here instead of starting a join.
+          control.check();
           // The re-encode failed on this device; the clips can still be put one after another as
           // they are (no re-encoding). The result says so; the reason is kept for diagnostics.
           report.put(

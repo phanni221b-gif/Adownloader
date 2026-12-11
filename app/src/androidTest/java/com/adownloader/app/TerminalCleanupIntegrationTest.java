@@ -291,6 +291,38 @@ public class TerminalCleanupIntegrationTest {
     }
   }
 
+  /**
+   * A failed batch whose merge is still queued stays, and the cleanup takes none of its merge
+   * tasks with it, whichever order the list holds them in.
+   */
+  @Test
+  public void listCleanupKeepsEveryMergeOfABatchThatStays() throws Exception {
+    var tasks = com.adownloader.app.tasks.TaskManager.get(context);
+    assertTrue(tasks.waitReady(30_000));
+    var store = tasks.store;
+    var BATCH = com.adownloader.app.tasks.TaskStore.Kind.BATCH;
+    var MERGE = com.adownloader.app.tasks.TaskStore.Kind.MERGE;
+    String done = com.adownloader.app.tasks.TaskManager.COMPLETED;
+    String queued = com.adownloader.app.tasks.TaskManager.QUEUED;
+    String failed = com.adownloader.app.tasks.TaskManager.MERGE_FAILED;
+    long first = store.create(BATCH, "failed batch, finished merge first", failed, null);
+    long firstDone = store.create(MERGE, "finished merge", done, null);
+    long firstQueued = store.create(MERGE, "queued merge", queued, null);
+    long second = store.create(BATCH, "failed batch, queued merge first", failed, null);
+    long secondQueued = store.create(MERGE, "queued merge", queued, null);
+    long secondDone = store.create(MERGE, "finished merge", done, null);
+    for (long[] link : new long[][] {{firstDone, first}, {firstQueued, first}, {secondQueued, second}, {secondDone, second}})
+      store.parent(link[0], link[1]);
+    try {
+      java.util.Set<Long> picked = new java.util.HashSet<>();
+      for (var t : tasks.clearable(true)) picked.add(t.id);
+      for (long id : new long[] {first, firstDone, firstQueued, second, secondQueued, secondDone})
+        assertFalse("task " + id + " stays with its batch", picked.contains(id));
+    } finally {
+      for (long id : new long[] {first, firstDone, firstQueued, second, secondQueued, secondDone}) store.delete(id);
+    }
+  }
+
   @Test
   public void staleFailedOrCanceledStateCannotDeleteAlreadyPublishedMedia() throws Exception {
     for (var state : List.of(DownloadJobStore.State.FAILED, DownloadJobStore.State.CANCELED)) {
