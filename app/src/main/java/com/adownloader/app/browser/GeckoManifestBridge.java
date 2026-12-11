@@ -23,15 +23,26 @@ public final class GeckoManifestBridge implements MediaNetworkSession.Provider, 
     final FailureDiagnostics.Session diagnostic = FailureDiagnostics.current();
     final CompletableFuture<MediaNetworkSession.Bootstrap> future = new CompletableFuture<>();
     final ByteArrayOutputStream body = new ByteArrayOutputStream();
+    // A segment fetch carries a whole media segment, so its body bound is larger than a manifest's.
+    final boolean segment;
+    final int limit;
     String url = "";
     int status;
     Map<String, String> metadata = new LinkedHashMap<>();
 
     Pending(WebExtension.Port port) {
+      this(port, false);
+    }
+
+    Pending(WebExtension.Port port, boolean segment) {
       this.port = port;
+      this.segment = segment;
+      this.limit = segment ? SEGMENT_BODY_LIMIT : 8388608;
     }
   }
 
+  public static final int SEGMENT_BODY_LIMIT = 48 * 1024 * 1024;
+  private static final int SEGMENT_CONCURRENCY = 4;
   private final Map<String, Pending> pending = new LinkedHashMap<>();
   private final ManifestResponseCache captures = new ManifestResponseCache();
   private boolean closed;
@@ -301,7 +312,7 @@ public final class GeckoManifestBridge implements MediaNetworkSession.Provider, 
           String raw = j.getString("data");
           if (raw.length() > 90000) throw new IOException();
           byte[] bytes = Base64.getDecoder().decode(raw);
-          if (p.body.size() + bytes.length > 8388608) throw new IOException();
+          if (p.body.size() + bytes.length > p.limit) throw new IOException();
           p.body.write(bytes);
         }
         case "manifest-end" -> {
@@ -336,9 +347,23 @@ public final class GeckoManifestBridge implements MediaNetworkSession.Provider, 
                   cookies,
                   bootstrapHeaders(j)));
         }
-        case "manifest-error" ->
+        case "manifest-error" -> {
+          // A refused segment fetch keeps the status the page's own request received, so the
+          // report shows what the server answered the player-context request.
+          if (p.segment && p.status > 0)
+            p.future.complete(
+                new MediaNetworkSession.Bootstrap(
+                    p.url.isEmpty() ? "" : p.url,
+                    p.status,
+                    0,
+                    p.metadata,
+                    new byte[0],
+                    Map.of(),
+                    Map.of()));
+          else
             p.future.completeExceptionally(
                 new DownloadError(DownloadError.Category.ACCESS_BLOCKED));
+        }
       }
     } catch (Exception rejected) {
       p.future.completeExceptionally(new DownloadError(DownloadError.Category.ACCESS_BLOCKED));
@@ -409,22 +434,84 @@ public final class GeckoManifestBridge implements MediaNetworkSession.Provider, 
     String id = UUID.randomUUID().toString();
     synchronized (this) {
       Bound b = find(url, page, tab, frame);
-      if (latest(url, page, tab, frame) == null || b == null || pending.size() >= 2)
+      if (latest(url, page, tab, frame) == null
+          || b == null
+          || pending.values().stream().filter(x -> !x.segment).count() >= 2)
         throw new DownloadError(DownloadError.Category.ACCESS_BLOCKED);
       p = new Pending(ports.get(b.tabId + ":" + b.observation.frame()));
       pending.put(id, p);
     }
+    return await(id, p, new JSONObject().put("kind", "fetch-manifest").put("id", id).put("url", url), control, 25);
+  }
+
+  /**
+   * Fetches one media segment with the page's own fetch, from the frame of the given tab that is
+   * playing media from the segment's host (else the candidate's frame). The request then carries
+   * exactly the player's context: the frame's origin, its cookies (partitioned as the browser keeps
+   * them), Sec-Fetch headers and the browser's own connection. The extension only accepts it while
+   * that tab still shows the same page.
+   */
+  @Override
+  public MediaNetworkSession.Bootstrap segment(
+      String url, String page, int tab, long frame, TransferControl control) throws Exception {
+    final Pending p;
+    String id = UUID.randomUUID().toString();
+    synchronized (this) {
+      if (closed || tab < 0 || page == null) throw new DownloadError(DownloadError.Category.ACCESS_BLOCKED);
+      long chosen = playerFrame(url, page, tab, frame);
+      WebExtension.Port port = chosen < 0 ? null : ports.get(tab + ":" + chosen);
+      if (port == null) throw new DownloadError(DownloadError.Category.ACCESS_BLOCKED);
+      // Wait for a free slot rather than refusing: a refusal here would read as a blocked host.
+      long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+      while (pending.values().stream().filter(x -> x.segment).count() >= SEGMENT_CONCURRENCY) {
+        control.check();
+        if (closed || System.nanoTime() > until)
+          throw new DownloadError(DownloadError.Category.ACCESS_BLOCKED);
+        wait(200);
+      }
+      p = new Pending(port, true);
+      pending.put(id, p);
+    }
+    return await(
+        id,
+        p,
+        new JSONObject().put("kind", "fetch-segment").put("id", id).put("url", url).put("page", page),
+        control,
+        90);
+  }
+
+  /** Frame of {@code tab} that most recently loaded media from the same host as {@code url}. */
+  private long playerFrame(String url, String page, int tab, long fallback) {
+    String host = MediaHeaders.origin(url);
+    long best = -1;
+    long bestAt = Long.MIN_VALUE;
+    for (var b : observations.values()) {
+      if (b.tabId != tab || !b.observation.page().equals(page)) continue;
+      if (!MediaHeaders.origin(b.observation.url()).equals(host)) continue;
+      if (!ports.containsKey(tab + ":" + b.observation.frame())) continue;
+      long at = b.observation.at();
+      if (at >= bestAt) {
+        bestAt = at;
+        best = b.observation.frame();
+      }
+    }
+    if (best >= 0) return best;
+    return fallback >= 0 && ports.containsKey(tab + ":" + fallback) ? fallback : -1;
+  }
+
+  private MediaNetworkSession.Bootstrap await(
+      String id, Pending p, JSONObject request, TransferControl control, int seconds)
+      throws Exception {
     main.post(
         () -> {
           try {
-            p.port.postMessage(
-                new JSONObject().put("kind", "fetch-manifest").put("id", id).put("url", url));
+            p.port.postMessage(request);
           } catch (Exception e) {
             p.future.completeExceptionally(
                 new DownloadError(DownloadError.Category.ACCESS_BLOCKED));
           }
         });
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
     try {
       while (true) {
         control.check();
@@ -440,6 +527,7 @@ public final class GeckoManifestBridge implements MediaNetworkSession.Provider, 
     } finally {
       synchronized (this) {
         pending.remove(id);
+        notifyAll();
       }
       main.post(
           () -> {

@@ -66,6 +66,15 @@ public final class MediaNetworkSession {
       return manifest(url, page, headers, control);
     }
 
+    /**
+     * Fetches a whole media segment with the page's own fetch in the playing frame of {@code tab}.
+     * Providers without a page context refuse.
+     */
+    default Bootstrap segment(String url, String page, int tab, long frame, TransferControl control)
+        throws Exception {
+      throw new DownloadError(DownloadError.Category.ACCESS_BLOCKED);
+    }
+
     default Map<String, Object> captureDiagnostics() {
       return Map.of();
     }
