@@ -66,6 +66,7 @@ public final class TaskDiagnostics {
           .put("mode", task.settings.optString("kind"))
           .put("save", task.settings.optString("save"))
           .put("mergeMode", task.settings.optString("mergeMode"))
+          .put("capture", task.settings.optBoolean("capture"))
           .put("state", task.state)
           .put("totalItems", total)
           .put("completedItems", done)

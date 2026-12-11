@@ -37,8 +37,17 @@ public final class MseCapture {
 
   public static synchronized MseCapture start(Context context, Object session, String title)
       throws IOException {
+    return start(context, session, title, false);
+  }
+
+  /**
+   * Starts a capture (one at a time; a previous one is dropped). {@code queued}: started by the save
+   * queue on a hidden page, not by the user on the visible tab.
+   */
+  public static synchronized MseCapture start(Context context, Object session, String title, boolean queued)
+      throws IOException {
     if (active != null) active.discard();
-    active = new MseCapture(context.getApplicationContext(), session, title);
+    active = new MseCapture(context.getApplicationContext(), session, title, queued);
     return active;
   }
 
@@ -58,6 +67,8 @@ public final class MseCapture {
   private final Context context;
   private final Object session;
   private final String title;
+  /** Started by the save queue (hidden page) rather than from the menu on the visible tab. */
+  public final boolean queued;
   private final File dir;
   private final ExecutorService io =
       Executors.newSingleThreadExecutor(
@@ -74,8 +85,9 @@ public final class MseCapture {
   private volatile double position = -1, duration = -1;
   private volatile IOException failure;
 
-  private MseCapture(Context context, Object session, String title) throws IOException {
+  private MseCapture(Context context, Object session, String title, boolean queued) throws IOException {
     this.context = context;
+    this.queued = queued;
     this.session = session;
     this.title = title == null ? "" : title;
     File root = new File(context.getCacheDir(), "mse-capture");
@@ -145,6 +157,11 @@ public final class MseCapture {
   /** Stops receiving. The page keeps playing; its player is not touched further. */
   public void stop() {
     stopped = true;
+  }
+
+  /** True once stopped, finished or discarded: no more data is taken. */
+  public boolean isStopped() {
+    return stopped;
   }
 
   /**

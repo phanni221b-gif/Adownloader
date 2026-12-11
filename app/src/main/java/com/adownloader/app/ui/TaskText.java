@@ -75,6 +75,20 @@ public final class TaskText {
     }
   }
 
+  /** Item state words for a play-while-saving (save queue) item. */
+  public static String captureItemState(String state) {
+    switch (state) {
+      case TaskManager.WAITING:
+        return "저장 대기";
+      case TaskManager.CHECKING:
+        return "페이지 여는 중";
+      case TaskManager.DOWNLOADING:
+        return "재생 저장 중";
+      default:
+        return itemState(state);
+    }
+  }
+
   public static boolean activeTask(String state) {
     return TaskManager.ACTIVE.equals(state)
         || TaskManager.MERGING.equals(state)
@@ -125,6 +139,24 @@ public final class TaskText {
         return "영상 주소가 만료되었습니다";
       case "MERGE_NEEDS_TWO":
         return "병합할 영상이 2개 미만입니다";
+      case "CAPTURE_NO_PLAYER":
+        return "페이지에서 플레이어를 찾지 못했습니다. 페이지를 직접 열어 메뉴의 재생하며 저장을 써 보세요";
+      case "CAPTURE_NO_DATA":
+        return "플레이어가 영상 데이터를 받지 않았습니다. 페이지를 직접 열어 재생한 뒤 다시 시도해 보세요";
+      case "CAPTURE_NOT_MSE":
+        return "이 페이지의 플레이어는 재생 저장 방식으로 받을 수 없습니다";
+      case "CAPTURE_STALLED":
+        return "플레이어가 영상을 더 받지 않아 중단했습니다. 다시 시도해 보세요";
+      case "CAPTURE_BUSY":
+        return "메뉴에서 시작한 재생 저장이 너무 오래 끝나지 않아 건너뛰었습니다";
+      case "CAPTURE_BUILD_FAILED":
+        return "받은 데이터로 파일을 만들지 못했습니다";
+      case "CAPTURE_RAW_TRACK":
+        return "합치기에 실패해 받은 영상 트랙만 저장했습니다";
+      case "CAPTURE_INTERRUPTED":
+        return "앱이 종료되어 재생 저장이 중단되었습니다. 다시 시도할 수 있습니다";
+      case "NO_SPACE":
+        return "저장 공간이 부족합니다";
       case "PROCESS_ENDED":
       case "INTERRUPTED":
         return "앱이 종료되어 중단되었습니다. 원본은 그대로이며 다시 시작할 수 있습니다";

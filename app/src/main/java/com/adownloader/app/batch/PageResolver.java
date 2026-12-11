@@ -1,9 +1,13 @@
 package com.adownloader.app.batch;
 
 import android.os.*;
+import android.content.Context;
 import com.adownloader.app.MediaCandidate;
 import com.adownloader.app.browser.*;
+import com.adownloader.app.capture.MseCapture;
 import com.adownloader.app.download.CandidateAccess;
+import com.adownloader.app.download.DownloadError;
+import com.adownloader.app.download.TransferControl;
 import com.adownloader.app.media.*;
 import com.adownloader.app.tasks.TaskManager;
 import java.util.*;
@@ -18,11 +22,20 @@ import java.util.concurrent.*;
  *
  * <p>Downloads continue in the background as ordinary jobs; only this page step needs the app open
  * because it needs the browser engine with its detection extension.
+ *
+ * <p>Pages of a play-while-saving batch (the save queue) are not handed to the download engine:
+ * the hidden page's own player is driven to load the whole video at network speed (fast capture)
+ * and the data it receives is saved, one page at a time, as on the visible tab.
  */
 public final class PageResolver {
   /** Max time for one page: loading plus waiting for its media to be reported. */
   static final long PAGE_LIMIT_MS = 30_000, SETTLE_MS = 3_000, AFTER_LOAD_MS = 12_000;
+  /** Save queue: no data at all after this; data stopped growing for this long; whole capture. */
+  static final long CAPTURE_NO_DATA_MS = 60_000, CAPTURE_STALL_MS = 90_000, CAPTURE_LIMIT_MS = 4 * 3_600_000L;
+  /** Save queue: wait this long for a capture started from the menu to end before giving up. */
+  static final long CAPTURE_BUSY_MS = 60 * 60_000L;
 
+  private final Context context;
   private final BrowserSessionManager browser;
   private final MediaExtensionManager extension;
   private final TaskManager tasks;
@@ -37,7 +50,14 @@ public final class PageResolver {
   /** Per batch: media addresses already chosen for one of its pages. */
   private final Map<Long, Set<String>> usedMedia = new HashMap<>();
 
-  public PageResolver(BrowserSessionManager browser, MediaExtensionManager extension, TaskManager tasks) {
+  private MseCapture capture;
+  private long captureStartedAt, lastGrowth, lastBytes;
+  private int startTries;
+  private boolean resent;
+
+  public PageResolver(
+      Context context, BrowserSessionManager browser, MediaExtensionManager extension, TaskManager tasks) {
+    this.context = context.getApplicationContext();
     this.browser = browser;
     this.extension = extension;
     this.tasks = tasks;
@@ -100,8 +120,172 @@ public final class PageResolver {
                   if (current == work && stoppedAt == 0 && worker.loads > loadsBefore)
                     stoppedAt = SystemClock.elapsedRealtime();
                 });
+    capture = null;
+    startTries = 0;
+    resent = false;
     browser.loadWorker(worker, work.page);
-    main.postDelayed(() -> poll(work), 500);
+    main.postDelayed(
+        () -> {
+          if (work.capture) pollCapture(work);
+          else poll(work);
+        },
+        500);
+  }
+
+  // ------------------------------------------------------------------ save queue (capture)
+
+  private void pollCapture(TaskManager.PageWork work) {
+    if (closed || current != work || worker == null) return;
+    long now = SystemClock.elapsedRealtime();
+    if (tasks.captureCanceled(work.item)) {
+      if (capture != null) capture.discard();
+      capture = null;
+      tasks.captureFailed(work.item, TaskManager.I_CANCELED, "");
+      donePage(work);
+      return;
+    }
+    if (capture == null) {
+      boolean loaded = stoppedAt > 0 && now - stoppedAt >= 1_500;
+      if (!loaded && now - startedAt < PAGE_LIMIT_MS) {
+        main.postDelayed(() -> pollCapture(work), 500);
+        return;
+      }
+      MseCapture other = MseCapture.active();
+      if (other != null && !other.queued) {
+        // The user is saving another video from the menu: one capture at a time, so wait for it.
+        if (now - startedAt > CAPTURE_BUSY_MS) {
+          tasks.captureFailed(work.item, TaskManager.I_FAILED, "CAPTURE_BUSY");
+          donePage(work);
+        } else main.postDelayed(() -> pollCapture(work), 2_000);
+        return;
+      }
+      if (!startCapture(work)) {
+        if (++startTries < 10) {
+          // The page's frames may not have connected yet.
+          main.postDelayed(() -> pollCapture(work), 1_000);
+          return;
+        }
+        tasks.captureFailed(work.item, TaskManager.NO_MEDIA, "CAPTURE_NO_PLAYER");
+        donePage(work);
+        return;
+      }
+      captureStartedAt = lastGrowth = now;
+      lastBytes = 0;
+      main.postDelayed(() -> pollCapture(work), 1_000);
+      return;
+    }
+    MseCapture.Stats s = capture.stats();
+    if (s.encrypted()) {
+      capture.discard();
+      capture = null;
+      tasks.captureFailed(work.item, TaskManager.BLOCKED, "DRM");
+      donePage(work);
+      return;
+    }
+    if (s.bytes() > lastBytes) {
+      lastBytes = s.bytes();
+      lastGrowth = now;
+    }
+    boolean nearEnd = s.duration() > 0 && s.position() >= s.duration() * 0.97;
+    if (s.ended() && s.bytes() > 0) {
+      finishCapture(work);
+      return;
+    }
+    if (s.bytes() == 0) {
+      if (!resent && now - captureStartedAt >= 20_000) {
+        // A player that only appeared after the first request: ask the frames again.
+        resent = true;
+        extension.rescan(worker.session);
+        sendStart(false);
+      }
+      if (now - captureStartedAt >= CAPTURE_NO_DATA_MS) {
+        capture.discard();
+        capture = null;
+        tasks.captureFailed(work.item, TaskManager.NO_MEDIA, s.hooked() ? "CAPTURE_NO_DATA" : "CAPTURE_NOT_MSE");
+        donePage(work);
+        return;
+      }
+    } else if (now - lastGrowth >= CAPTURE_STALL_MS || now - captureStartedAt >= CAPTURE_LIMIT_MS) {
+      if (nearEnd) finishCapture(work);
+      else {
+        capture.discard();
+        capture = null;
+        tasks.captureFailed(work.item, TaskManager.I_FAILED, "CAPTURE_STALLED");
+        donePage(work);
+      }
+      return;
+    }
+    int percent = s.duration() > 0 && s.position() >= 0 ? (int) (s.position() * 100 / s.duration()) : 0;
+    tasks.captureProgress(work.item, percent, s.bytes());
+    main.postDelayed(() -> pollCapture(work), 1_000);
+  }
+
+  private boolean startCapture(TaskManager.PageWork work) {
+    try {
+      capture = MseCapture.start(context, worker.session, work.label, true);
+    } catch (Exception failed) {
+      capture = null;
+      return false;
+    }
+    if (sendStart(true) > 0) return true;
+    capture.discard();
+    capture = null;
+    return false;
+  }
+
+  private int sendStart(boolean restart) {
+    try {
+      return extension.capture(
+          worker.session,
+          new org.json.JSONObject()
+              .put("kind", "mse-start")
+              .put("rate", 1)
+              .put("restart", restart)
+              .put("play", true)
+              .put("fast", true));
+    } catch (Exception failed) {
+      return 0;
+    }
+  }
+
+  private void finishCapture(TaskManager.PageWork work) {
+    MseCapture done = capture;
+    done.stop();
+    try {
+      extension.capture(worker.session, new org.json.JSONObject().put("kind", "mse-stop"));
+    } catch (Exception ignored) {
+    }
+    io.execute(
+        () -> {
+          try {
+            MseCapture.Saved saved = done.finish(new TransferControl());
+            tasks.captureDone(work.item, saved.uri().toString(), saved.bytes(), saved.raw() ? "CAPTURE_RAW_TRACK" : "");
+          } catch (MseCapture.CaptureException empty) {
+            tasks.captureFailed(work.item, TaskManager.NO_MEDIA, "CAPTURE_NO_DATA");
+          } catch (DownloadError e) {
+            boolean drm = e.category == DownloadError.Category.DRM;
+            tasks.captureFailed(work.item, drm ? TaskManager.BLOCKED : TaskManager.I_FAILED, drm ? "DRM" : "CAPTURE_BUILD_FAILED");
+          } catch (Exception e) {
+            String detail = String.valueOf(e.getMessage());
+            tasks.captureFailed(work.item, TaskManager.I_FAILED, detail.contains("ENOSPC") ? "NO_SPACE" : "CAPTURE_BUILD_FAILED");
+          }
+          main.post(
+              () -> {
+                if (capture == done) capture = null;
+                donePage(work);
+              });
+        });
+  }
+
+  /** The page's work is over (saved, failed or canceled): blank the hidden page, take the next. */
+  private void donePage(TaskManager.PageWork work) {
+    if (closed || current != work) return;
+    current = null;
+    if (worker != null) {
+      worker.stopped = null;
+      browser.loadWorker(worker, "about:blank");
+    }
+    main.postDelayed(this::next, 300);
   }
 
   private void poll(TaskManager.PageWork work) {
@@ -193,6 +377,10 @@ public final class PageResolver {
     tasks.setPageWorkListener(null);
     main.removeCallbacksAndMessages(null);
     io.shutdownNow();
+    if (capture != null) {
+      capture.discard();
+      capture = null;
+    }
     if (current != null) {
       // Checked again when the browser is next available.
       tasks.pageInterrupted(current.item);

@@ -127,6 +127,7 @@ public final class MainActivity extends AppCompatActivity
             });
     pageResolver =
         new com.adownloader.app.batch.PageResolver(
+            this,
             browser, mediaExtension, com.adownloader.app.tasks.TaskManager.get(this));
     mediaExtension.install();
     folds =

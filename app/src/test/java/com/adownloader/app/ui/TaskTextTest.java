@@ -30,4 +30,15 @@ public class TaskTextTest {
     assertTrue(TaskText.failedTask("NEEDS_DECISION"));
     assertTrue(TaskText.activeTask("RUNNING"));
   }
+
+  @Test
+  public void playWhileSavingCodesAndStates() {
+    assertTrue(TaskText.error("CAPTURE_NO_PLAYER").contains("플레이어"));
+    assertTrue(TaskText.error("CAPTURE_STALLED").contains("중단"));
+    assertTrue(TaskText.error("CAPTURE_RAW_TRACK").contains("트랙"));
+    assertTrue(TaskText.error("CAPTURE_INTERRUPTED").contains("앱이 종료"));
+    assertEquals("저장 대기", TaskText.captureItemState("WAITING"));
+    assertEquals("재생 저장 중", TaskText.captureItemState("DOWNLOADING"));
+    assertEquals("완료", TaskText.captureItemState("COMPLETED"));
+  }
 }
