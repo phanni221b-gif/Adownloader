@@ -51,18 +51,19 @@ public final class CaptureUi implements AutoCloseable {
         activity,
         R.drawable.ic_download,
         "재생하며 저장",
-        "다운로드가 막힌 영상을, 플레이어가 재생하면서 받은 데이터 그대로 저장합니다. "
-            + "영상을 처음부터 재생하고, 끝나면 자동으로 파일을 만듭니다. 재생 시간만큼 걸리며 "
+        "다운로드가 막힌 영상을, 이 페이지의 플레이어가 받은 데이터 그대로 저장합니다. "
+            + "고속 저장은 플레이어를 받아 둔 구간 끝으로 계속 건너뛰게 해서 재생 시간이 아니라 "
+            + "인터넷 속도로 받습니다(소리는 꺼집니다). 끝나면 자동으로 파일을 만듭니다. "
             + "그동안 화면을 켜 두고 이 탭에 머물러 주세요. 플레이어가 고른 화질로 저장되고, "
             + "DRM 보호 영상은 저장할 수 없습니다.",
         "취소",
-        "2배속으로 시작",
-        () -> begin(2),
-        "1배속으로 시작",
-        () -> begin(1));
+        "고속 저장",
+        () -> begin(1, true),
+        "1배속으로 재생하며 저장",
+        () -> begin(1, false));
   }
 
-  private void begin(double rate) {
+  private void begin(double rate, boolean fast) {
     MediaExtensionManager extension = MediaExtensionManager.current();
     if (extension == null || browser.getSession() == null) {
       message("브라우저 확장이 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.");
@@ -77,7 +78,8 @@ public final class CaptureUi implements AutoCloseable {
                   .put("kind", "mse-start")
                   .put("rate", rate)
                   .put("restart", true)
-                  .put("play", true));
+                  .put("play", true)
+                  .put("fast", fast));
       if (frames == 0) {
         MseCapture capture = MseCapture.active();
         if (capture != null) capture.discard();
