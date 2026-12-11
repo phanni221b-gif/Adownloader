@@ -2,12 +2,12 @@
 // Play-while-saving hook: appends pass through unchanged, are copied only while a capture runs,
 // and an init segment appended before the capture is replayed when it starts.
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
-const appended=[];
+const appended=[],timer={fn:null};
 class SourceBuffer{appendBuffer(d){appended.push(d);}}
 class MediaSource{addSourceBuffer(){return new SourceBuffer();}}
 const video={currentTime:12,duration:100,paused:true,playbackRate:1,listeners:{},addEventListener(t,f){this.listeners[t]=f;},removeEventListener(t){delete this.listeners[t];},play(){this.paused=false;}};
 const page={MediaSource,SourceBuffer,ArrayBuffer,Uint8Array};
-const ctx=vm.createContext({window:{wrappedJSObject:page},document:{querySelectorAll:()=>[video],addEventListener(){}},exportFunction(fn,target,o){target[o.defineAs]=fn;return fn;},ArrayBuffer,Uint8Array,String,Number,Math,btoa:s=>Buffer.from(s,'binary').toString('base64'),globalThis:null});
+const ctx=vm.createContext({window:{wrappedJSObject:page},document:{querySelectorAll:()=>[video],addEventListener(){}},exportFunction(fn,target,o){target[o.defineAs]=fn;return fn;},setInterval:(f)=>{timer.fn=f;return 1;},clearInterval:()=>{timer.fn=null;},ArrayBuffer,Uint8Array,String,Number,Math,btoa:s=>Buffer.from(s,'binary').toString('base64'),globalThis:null});
 ctx.globalThis=ctx;
 vm.runInContext(fs.readFileSync('app/src/main/assets/media_sniffer/mse_capture.js','utf8'),ctx);
 const box=(t,n)=>{const b=new Uint8Array(8+n);b[3]=8+n;for(let i=0;i<4;i++)b[4+i]=t.charCodeAt(i);return b;};
@@ -36,4 +36,14 @@ ctx.adownloaderMse.stop();
 const before=sent.length;sb.appendBuffer(frag);
 assert.equal(sent.length,before,'nothing is copied after stop');
 assert.equal(video.playbackRate,1);
-console.log('Play-while-saving MSE hook: PASS');
+// Fast mode moves the real player to the end of what it has buffered, muted, until the end.
+const ranges=[[0,30]];video.buffered={get length(){return ranges.length;},start:i=>ranges[i][0],end:i=>ranges[i][1]};
+video.currentTime=0;video.muted=false;video.paused=true;
+const fastSent=[];ctx.adownloaderMse.start(m=>fastSent.push(m),{fast:true,play:true});
+assert.equal(video.muted,true);assert.ok(timer.fn,'fast mode starts its driver');
+timer.fn();assert.ok(video.currentTime>29&&video.currentTime<30,'jumps near the buffered end');
+video.currentTime=29.7;timer.fn();assert.equal(video.currentTime,29.7,'waits while the player loads more');
+ranges[0][1]=100;timer.fn();assert.ok(video.currentTime>99,'follows the growing buffer');
+video.currentTime=99.6;timer.fn();assert.equal(fastSent.at(-1).kind,'mse-ended','reports the end');
+ctx.adownloaderMse.stop();assert.equal(timer.fn,null);assert.equal(video.muted,false,'sound restored');
+console.log('Play-while-saving MSE hook (incl. fast mode): PASS');

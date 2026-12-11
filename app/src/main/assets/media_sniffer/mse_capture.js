@@ -44,6 +44,21 @@
  exportFunction(function(data){try{grab(this,data);}catch(_){}return append.call(this,data);},SB,{defineAs:'appendBuffer'});
  try{document.addEventListener('encrypted',()=>{encrypted=true;if(sink)sink({kind:'mse-encrypted'});},true);}catch(_){}
  function ended(){if(sink)sink({kind:'mse-ended'});}
+ // Fast mode: the real player is kept loading by moving playback to the end of what it has
+ // already buffered, so it fetches the next fragments back to back at network speed instead of
+ // playback speed. Requests are the player's own; only its position is moved.
+ let driver=null;const muted=new WeakMap();
+ function drive(){
+  try{for(const v of document.querySelectorAll('video')){
+   if(v.ended||!(v.duration>0))continue;
+   const t=v.currentTime,d=v.duration,b=v.buffered;let end=-1;
+   for(let i=0;i<b.length;i++)if(b.start(i)<=t+0.3&&b.end(i)>t){end=b.end(i);break;}
+   if(end<0){if(v.paused)try{v.play();}catch(_){}continue;}
+   if(end>=d-0.25&&t>=d-0.6){ended();continue;}
+   if(end-t>1.2)v.currentTime=Math.min(d-0.1,end-0.4);
+   if(v.paused)try{v.play();}catch(_){}
+  }}catch(_){}
+ }
  globalThis.adownloaderMse={
   start(send,options){
    sink=send;seq=0;
@@ -54,9 +69,11 @@
     const rate=Number(options&&options.rate);if(rate>1&&rate<=4)v.playbackRate=rate;
     if(options&&options.restart&&v.duration>0){v.currentTime=0;}
     if(options&&options.play&&v.paused){try{v.play();}catch(_){}}
+    if(options&&options.fast){if(!muted.has(v))muted.set(v,v.muted);v.muted=true;}
    }}catch(_){}
+   if(driver)clearInterval(driver);driver=options&&options.fast?setInterval(drive,250):null;
    return known.length;
   },
-  stop(){sink=null;try{for(const v of document.querySelectorAll('video,audio')){v.removeEventListener('ended',ended);if(v.playbackRate!==1)v.playbackRate=1;}}catch(_){}}
+  stop(){sink=null;if(driver)clearInterval(driver);driver=null;try{for(const v of document.querySelectorAll('video,audio')){v.removeEventListener('ended',ended);if(v.playbackRate!==1)v.playbackRate=1;if(muted.has(v)){v.muted=muted.get(v);muted.delete(v);}}}catch(_){}}
  };
 })();

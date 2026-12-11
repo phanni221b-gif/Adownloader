@@ -25,7 +25,7 @@ public final class MseCapture {
       long bytes, int appends, double position, double duration, int sources, boolean ended,
       boolean encrypted, boolean hooked) {}
 
-  public record Saved(Uri uri, String name, long bytes) {}
+  public record Saved(Uri uri, String name, long bytes, boolean raw) {}
 
   public static final class CaptureException extends Exception {
     CaptureException(String message) {
@@ -147,22 +147,37 @@ public final class MseCapture {
     stopped = true;
   }
 
-  /** Waits for queued appends, then builds and publishes the file. Runs off the main thread. */
+  /**
+   * Waits for queued appends, then builds and publishes the file. Runs off the main thread. Every
+   * outcome also leaves a capture report in Download/ADownloader/Diagnostics (no URLs, no data).
+   */
   public Saved finish(TransferControl control) throws Exception {
     stopped = true;
     io.submit(() -> {}).get(5, TimeUnit.MINUTES);
     io.shutdown();
+    JSONObject report = new JSONObject();
     try {
+      report.put("kind", "mse-capture").put("hooked", hooked).put("sources", sources)
+          .put("appends", appends).put("bytes", bytes).put("ended", ended)
+          .put("encrypted", encrypted).put("position", position).put("duration", duration);
       if (failure != null) throw failure;
       if (encrypted) throw new CaptureException("DRM으로 보호된 영상이라 저장할 수 없습니다.");
-      // The video track goes first: the muxer takes audio from the later, separate source.
       List<Track> ordered = new ArrayList<>(tracks.values());
       ordered.sort(Comparator.comparingInt(t -> t.video ? 0 : 1));
       List<File> files = new ArrayList<>();
+      org.json.JSONArray trackReports = new org.json.JSONArray();
       for (Track track : ordered) {
         File out = track.build();
-        if (out != null) files.add(out);
+        JSONObject r = track.report();
+        r.put("built", out != null);
+        if (out != null) {
+          r.put("builtBytes", out.length());
+          r.put("extractor", Remux.describe(out));
+          files.add(out);
+        }
+        trackReports.put(r);
       }
+      report.put("tracks", trackReports);
       if (files.isEmpty())
         throw new CaptureException(
             hooked
@@ -170,21 +185,64 @@ public final class MseCapture {
                 : "이 페이지의 플레이어에서 데이터를 받을 수 없었습니다(MSE 재생이 아닙니다).");
       control.check();
       File output = new File(dir, "capture.mp4");
-      PostProcessor.mux(files, output, control);
       try {
+        Remux.Result mux = Remux.mux(files, output, control);
+        report.put("mux", mux.toJson());
         PostProcessor.inspect(output, 0, false, false);
-      } catch (com.adownloader.app.download.DownloadError e) {
-        throw e;
-      } catch (Exception e) {
-        throw new CaptureException("저장한 데이터로 재생 가능한 파일을 만들지 못했습니다.");
+        report.put("result", "MUXED");
+        return publish(output, "video/mp4", ".mp4", false);
+      } catch (TransferControl.Stopped stopped) {
+        throw stopped;
+      } catch (Exception muxFailure) {
+        report.put("muxError", muxFailure.getClass().getSimpleName() + ": " + safe(muxFailure.getMessage()));
       }
-      return publish(output);
+      // The track files are already playable fragmented MP4 (init + fragments). Keep the video one
+      // (or the only one) as is rather than losing the capture.
+      File keep = files.get(0);
+      report.put("result", "RAW_TRACK");
+      return publish(keep, ordered.get(0).video || files.size() == 1 ? "video/mp4" : "audio/mp4",
+          ".mp4", true);
+    } catch (Exception e) {
+      try {
+        report.put("result", "FAILED").put("error", e.getClass().getSimpleName() + ": " + safe(e.getMessage()));
+      } catch (Exception ignored) {
+      }
+      throw e;
     } finally {
+      writeReport(report);
       deleteTree(dir);
       synchronized (MseCapture.class) {
         if (active == this) active = null;
       }
     }
+  }
+
+  private static String safe(String message) {
+    return String.valueOf(message).replaceAll("[a-z][a-z0-9+.-]*://\\S+", "<url>").replaceAll("/[^\\s]+", "<path>");
+  }
+
+  private void writeReport(JSONObject report) {
+    try {
+      report.put("app", com.adownloader.app.BuildConfig.VERSION_NAME).put("android", android.os.Build.VERSION.SDK_INT)
+          .put("model", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
+      String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+      File file = new File(context.getCacheDir(), "Adownloader-Capture-" + stamp + ".json");
+      try (Writer w = new OutputStreamWriter(new FileOutputStream(file), java.nio.charset.StandardCharsets.UTF_8)) {
+        w.write(report.toString(2));
+      }
+      lastReport = com.adownloader.app.ui.DiagnosticDownloads.save(context, file).name();
+      //noinspection ResultOfMethodCallIgnored
+      file.delete();
+    } catch (Exception ignored) {
+      lastReport = null;
+    }
+  }
+
+  private volatile String lastReport;
+
+  /** File name of the capture report saved in Download/ADownloader/Diagnostics, or null. */
+  public String reportName() {
+    return lastReport;
   }
 
   /** Drops everything without saving. */
@@ -197,12 +255,12 @@ public final class MseCapture {
     }
   }
 
-  private Saved publish(File source) throws IOException {
+  private Saved publish(File source, String mime, String extension, boolean raw) throws IOException {
     ContentResolver resolver = context.getContentResolver();
-    String name = fileName(title);
+    String name = fileName(title).replaceAll("\\.mp4$", extension);
     ContentValues values = new ContentValues();
     values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-    values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+    values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
     values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/Adownloader");
     values.put(MediaStore.MediaColumns.IS_PENDING, 1);
     Uri uri =
@@ -230,7 +288,7 @@ public final class MseCapture {
       if (c != null && c.moveToFirst()) name = c.getString(0);
     } catch (RuntimeException ignored) {
     }
-    return new Saved(uri, name, source.length());
+    return new Saved(uri, name, source.length(), raw);
   }
 
   static String fileName(String title) {
@@ -273,7 +331,8 @@ public final class MseCapture {
       this.file = file;
       String m = mime.toLowerCase(Locale.ROOT);
       this.mp4 = !m.contains("mp2t") && !m.contains("webm");
-      this.video = m.startsWith("video/");
+      this.video = m.startsWith("video/") && !(m.contains("mp4a") && !m.contains("avc") && !m.contains("hvc") && !m.contains("hev") && !m.contains("av01") && !m.contains("vp"));
+      this.mime = mime.length() > 120 ? mime.substring(0, 120) : mime;
     }
 
     void add(byte[] data, boolean init, int seq) throws IOException {
@@ -304,6 +363,32 @@ public final class MseCapture {
       written += media.length;
     }
 
+    String mime = "";
+    int lastChosen;
+
+    JSONObject report() throws org.json.JSONException {
+      long first = Long.MAX_VALUE, last = Long.MIN_VALUE;
+      int timed = 0;
+      for (Entry e : entries)
+        if (e.tfdt >= 0) {
+          timed++;
+          first = Math.min(first, e.tfdt);
+          last = Math.max(last, e.tfdt);
+        }
+      return new JSONObject()
+          .put("mime", mime)
+          .put("mp4", mp4)
+          .put("video", video)
+          .put("fragments", entries.size())
+          .put("bytes", written)
+          .put("initGenerations", inits.size())
+          .put("initBytes", inits.isEmpty() ? 0 : inits.get(inits.size() - 1).length)
+          .put("timedFragments", timed)
+          .put("tfdtFirst", timed == 0 ? -1 : first)
+          .put("tfdtLast", timed == 0 ? -1 : last)
+          .put("chosenFragments", lastChosen);
+    }
+
     /** Init + fragments of the generation with the most data, ordered and de-duplicated. */
     File build() throws IOException {
       if (entries.isEmpty()) return null;
@@ -319,6 +404,7 @@ public final class MseCapture {
         for (Entry e : chosen) byTime.put(e.tfdt, e);
         chosen = new ArrayList<>(byTime.values());
       }
+      lastChosen = chosen.size();
       File out = new File(file.getPath() + ".track" + (mp4 ? ".mp4" : ".ts"));
       try (RandomAccessFile in = new RandomAccessFile(file, "r");
           FileOutputStream os = new FileOutputStream(out)) {
