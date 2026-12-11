@@ -35,6 +35,16 @@ final class StreamCopyMerger {
     final List<Long> starts = new ArrayList<>(), videoStarts = new ArrayList<>(), audioStarts = new ArrayList<>();
 
     long endUs, writtenBytes;
+
+    /**
+     * Plain join only: one video sample entry per distinct clip configuration, and from which
+     * video sample (1-based) each clip's entry applies. Null when not needed (one configuration) or
+     * not possible (parameter sets not in Annex-B form).
+     */
+    List<byte[]> sampleEntries;
+
+    long[] runFirstSample;
+    int[] runEntry;
   }
 
   private StreamCopyMerger() {}
@@ -88,6 +98,12 @@ final class StreamCopyMerger {
       ByteBuffer buffer = ByteBuffer.allocateDirect(2 * 1024 * 1024);
       MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
       long offset = 0, read = 0, nextSpaceCheck = 0;
+      // Plain join: each distinct configuration gets its own sample entry (see Mp4SampleEntries).
+      List<byte[]> configs = new ArrayList<>(), entries = new ArrayList<>();
+      List<Long> runFirst = new ArrayList<>();
+      List<Integer> runConfig = new ArrayList<>();
+      boolean describeClips = join;
+      long videoSamples = 0;
       for (int i = 0; i < inputs.size(); i++) {
         control.check();
         ClipInfo clip = clips.get(i);
@@ -100,7 +116,26 @@ final class StreamCopyMerger {
             throw new MergeException(MergeException.Stage.MERGE, "TRACK_MISSING_IN_CLIP_" + (i + 1));
           extractor.selectTrack(videoIn);
           if (audioIn >= 0) extractor.selectTrack(audioIn);
-          byte[] parameterSets = join && i > 0 ? parameterSets(extractor.getTrackFormat(videoIn)) : null;
+          MediaFormat clipFormat = extractor.getTrackFormat(videoIn);
+          byte[] config = join ? parameterSets(clipFormat) : null;
+          // Every clip's first frame carries its own parameter sets, the first clip's too: a reader
+          // may configure the decoder from any of the sample entries (see below).
+          byte[] parameterSets = config;
+          boolean newConfig = false;
+          if (describeClips) {
+            if (config == null) describeClips = false;
+            else {
+              int known = -1;
+              for (int c = 0; c < configs.size(); c++) if (Arrays.equals(configs.get(c), config)) known = c;
+              if (known < 0) {
+                configs.add(config);
+                known = configs.size() - 1;
+                newConfig = true;
+              }
+              runFirst.add(videoSamples + 1);
+              runConfig.add(known);
+            }
+          }
           long start = Long.MAX_VALUE;
           if (clip.firstVideoUs != Long.MIN_VALUE) start = Math.min(start, clip.firstVideoUs);
           if (audioIn >= 0 && clip.firstAudioUs != Long.MIN_VALUE) start = Math.min(start, clip.firstAudioUs);
@@ -132,6 +167,15 @@ final class StreamCopyMerger {
             long out = Math.max(0, offset + (time - start));
             boolean isVideo = track == videoIn;
             ByteBuffer sample = buffer;
+            if (isVideo && newConfig && describeClips) {
+              // This configuration's own sample entry, as the MP4 writer builds it.
+              try {
+                entries.add(sampleEntry(context, clipFormat, buffer, count));
+              } catch (Exception unavailable) {
+                describeClips = false;
+              }
+              newConfig = false;
+            }
             if (isVideo && parameterSets != null) {
               // This clip's own parameter sets go with its first frame (in-band, Annex-B).
               sample = ByteBuffer.allocateDirect(parameterSets.length + count);
@@ -153,6 +197,7 @@ final class StreamCopyMerger {
               throw new MergeException(MergeException.Stage.MERGE, "MUXER_WRITE_FAILED", failure);
             }
             if (isVideo) {
+              videoSamples++;
               if (firstVideoOut < 0 || out < firstVideoOut) firstVideoOut = out;
               if (lastVideo != Long.MIN_VALUE && out > lastVideo) videoStep = out - lastVideo;
               lastVideo = Math.max(lastVideo, out);
@@ -196,6 +241,22 @@ final class StreamCopyMerger {
           throw new MergeException(MergeException.Stage.MERGE, "STORAGE_FULL", failure);
         throw new MergeException(MergeException.Stage.MERGE, "MUXER_FINISH_FAILED", failure);
       }
+      if (describeClips && configs.size() > 1 && entries.size() == configs.size()) {
+        // Android's MP4 reader (MediaExtractor) gives the track the LAST sample entry's parameter
+        // sets, so the first clip's entry goes last: the decoder starts with the first clip's
+        // configuration and switches at the in-band parameter sets of each later clip.
+        int n = configs.size();
+        List<byte[]> ordered = new ArrayList<>(entries.subList(1, n));
+        ordered.add(entries.get(0));
+        timeline.sampleEntries = ordered;
+        timeline.runFirstSample = new long[runFirst.size()];
+        timeline.runEntry = new int[runFirst.size()];
+        for (int r = 0; r < runFirst.size(); r++) {
+          timeline.runFirstSample[r] = runFirst.get(r);
+          int c = runConfig.get(r);
+          timeline.runEntry[r] = c == 0 ? n : c;
+        }
+      }
       return timeline;
     } finally {
       // After a failure the file is incomplete; the caller removes it.
@@ -205,6 +266,49 @@ final class StreamCopyMerger {
         // stop() already reported the failure; release only frees the descriptor copy.
       }
     }
+  }
+
+  /**
+   * The video sample entry ('avc1' or 'hvc1' with its avcC / hvcC) that the MP4 writer makes for
+   * this format, taken from a one-frame file written with it.
+   */
+  static byte[] sampleEntry(Context context, MediaFormat format, ByteBuffer sample, int count) throws Exception {
+    java.io.File temp = java.io.File.createTempFile("entry-", ".mp4", context.getCacheDir());
+    try {
+      MediaMuxerCompat muxer = new MediaMuxerCompat(temp.getAbsolutePath(), MediaMuxerCompat.OUTPUT_FORMAT_MP4);
+      try {
+        if (format.containsKey(MediaFormat.KEY_ROTATION)) format.removeKey(MediaFormat.KEY_ROTATION);
+        int track = muxer.addTrack(format);
+        muxer.start();
+        ByteBuffer copy = ByteBuffer.allocateDirect(count);
+        ByteBuffer source = sample.duplicate();
+        source.position(0);
+        source.limit(count);
+        copy.put(source).flip();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        info.set(0, count, 0, MediaCodec.BUFFER_FLAG_KEY_FRAME);
+        muxer.writeSampleData(track, copy, info);
+        muxer.stop();
+      } finally {
+        muxer.release();
+      }
+      try (java.io.FileInputStream in = new java.io.FileInputStream(temp)) {
+        return Mp4SampleEntries.firstVideoSampleEntry(in.getChannel());
+      }
+    } finally {
+      if (!temp.delete()) temp.deleteOnExit();
+    }
+  }
+
+  /**
+   * Gives the finished file one sample entry per clip configuration ({@link Timeline#sampleEntries});
+   * on failure the file is left as the writer made it.
+   */
+  static void describeClips(FileDescriptor fd, Timeline timeline) throws java.io.IOException {
+    // Positional reads and writes on the caller's descriptor; neither stream owns it.
+    java.nio.channels.FileChannel in = new java.io.FileInputStream(fd).getChannel();
+    java.nio.channels.FileChannel out = new java.io.FileOutputStream(fd).getChannel();
+    Mp4SampleEntries.apply(in, out, timeline.sampleEntries, timeline.runFirstSample, timeline.runEntry);
   }
 
   /**

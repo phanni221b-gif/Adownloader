@@ -180,6 +180,8 @@ public final class MergeEngine {
         } catch (Exception failed) {
           String code = failed instanceof MergeException ? ((MergeException) failed).code : "UNEXPECTED_" + failed.getClass().getSimpleName();
           if (!plan.joinFallback || MergeException.noSpace(failed) || code.startsWith("STORAGE")) throw failed;
+          // A cancel that surfaced as a re-encode error stops here instead of starting a join.
+          control.check();
           // The re-encode failed on this device; the clips can still be put one after another as
           // they are (no re-encoding). The result says so; the reason is kept for diagnostics.
           report.put(
@@ -315,6 +317,17 @@ public final class MergeEngine {
                 }
               },
               join);
+      if (timeline.sampleEntries != null) {
+        // Each clip described by its own sample entry, so players that follow the MP4 rules (not
+        // only those that read in-band parameter sets) switch configuration at each clip.
+        try {
+          StreamCopyMerger.describeClips(fd.getFileDescriptor(), timeline);
+          report.put("sampleEntries", timeline.sampleEntries.size());
+        } catch (java.io.IOException | RuntimeException failed) {
+          // The file is left as the writer made it (in-band parameter sets only); still playable.
+          report.put("sampleEntriesFailed", failed.getClass().getSimpleName() + ": " + failed.getMessage());
+        }
+      }
       fd.getFileDescriptor().sync();
     }
     expectation.starts.clear();
