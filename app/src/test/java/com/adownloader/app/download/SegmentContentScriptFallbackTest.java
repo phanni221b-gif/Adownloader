@@ -24,6 +24,9 @@ public class SegmentContentScriptFallbackTest {
   private MediaNetworkSession.Provider provider;
   private volatile boolean bridgeServes = true;
   private volatile boolean observeSegments = true;
+  private volatile boolean pageFetchAvailable = false;
+  private volatile byte[] pageFetchBody = null;
+  private final AtomicInteger pageFetchCalls = new AtomicInteger();
   private static final byte[] SEGMENT = "MEDIA-SEGMENT-BYTES".getBytes(StandardCharsets.UTF_8);
 
   private String page;
@@ -95,6 +98,18 @@ public class SegmentContentScriptFallbackTest {
                 SEGMENT,
                 Map.of(),
                 Map.of());
+          }
+
+          @Override
+          public MediaNetworkSession.Bootstrap segment(
+              String url, String top, int tab, long frame, TransferControl control)
+              throws Exception {
+            if (!pageFetchAvailable || !top.equals(page) || tab != 7)
+              throw new DownloadError(DownloadError.Category.ACCESS_BLOCKED);
+            pageFetchCalls.incrementAndGet();
+            byte[] body = pageFetchBody != null ? pageFetchBody : SEGMENT;
+            return new MediaNetworkSession.Bootstrap(
+                url, 200, 0, Map.of("content-type", "video/mp2t"), body, Map.of(), Map.of());
           }
         };
     MediaNetworkSession.install(provider);
@@ -224,5 +239,32 @@ public class SegmentContentScriptFallbackTest {
         "the report shows the player's own fetch of the segment host was never captured",
         history.stream()
             .anyMatch(e -> "SEGMENT_CONTENT_SCRIPT_UNOBSERVED".equals(e.get("action"))));
+  }
+
+  @Test
+  public void aSegmentTheTabNeverFetchedIsFetchedFromThePlayingFrame() throws Exception {
+    observeSegments = false;
+    pageFetchAvailable = true;
+    try (HttpSource source = source()) {
+      assertArrayEquals(SEGMENT, source.bytes(seg(1), 0, 0, 1 << 20));
+      int afterFirst = networkHits.get();
+      assertArrayEquals(SEGMENT, source.bytes(seg(2), 0, 0, 1 << 20));
+      assertEquals("later segments go straight to the page fetch", afterFirst, networkHits.get());
+      assertEquals(2, pageFetchCalls.get());
+      assertEquals("the replay bridge is not used without an observation", 0, bridgeCalls.get());
+    }
+  }
+
+  @Test
+  public void aChallengePageFromThePageFetchIsNotSavedAsASegment() throws Exception {
+    observeSegments = false;
+    pageFetchAvailable = true;
+    pageFetchBody = "<!DOCTYPE html><html>checking your browser</html>".getBytes(StandardCharsets.UTF_8);
+    try (HttpSource source = source()) {
+      DownloadError blocked =
+          assertThrows(DownloadError.class, () -> source.bytes(seg(1), 0, 0, 1 << 20));
+      assertEquals(DownloadError.Category.ACCESS_BLOCKED, blocked.category);
+      assertEquals(1, pageFetchCalls.get());
+    }
   }
 }
