@@ -27,7 +27,8 @@ public final class BrowserToolsController implements AutoCloseable {
       CLEAR_ALL = 6207,
       TABS = 6208,
       NEW_TAB = 6209,
-      DIAGNOSE = 6210;
+      DIAGNOSE = 6210,
+      CAPTURE = 6211;
   private final AppCompatActivity activity;
   private final BrowserSessionManager browser;
   private final BrowserDataStore data;
@@ -38,6 +39,7 @@ public final class BrowserToolsController implements AutoCloseable {
   private final Handler handler = new Handler(Looper.getMainLooper());
   private boolean closed;
   private final PlaybackDiagnosticsUi diagnostics;
+  private final CaptureUi capture;
 
   public BrowserToolsController(
       AppCompatActivity activity,
@@ -51,6 +53,8 @@ public final class BrowserToolsController implements AutoCloseable {
     diagnostics = new PlaybackDiagnosticsUi(activity, browser);
     // A diagnostic started before this controller was recreated keeps its stop control visible.
     handler.post(diagnostics::resume);
+    capture = new CaptureUi(activity, browser);
+    handler.post(capture::resume);
   }
 
   public void addMenu(PopupMenu menu) {
@@ -66,6 +70,7 @@ public final class BrowserToolsController implements AutoCloseable {
     menu.getMenu().add(0, SAVE, 14, "현재 페이지 북마크");
     menu.getMenu().add(0, CLEAR_SITE, 15, "현재 사이트 데이터 삭제");
     menu.getMenu().add(0, CLEAR_ALL, 16, "전체 브라우징 데이터 삭제");
+    menu.getMenu().add(0, CAPTURE, 7, capture.menuTitle());
     menu.getMenu().add(0, DIAGNOSE, 17, diagnostics.menuTitle());
   }
 
@@ -112,6 +117,9 @@ public final class BrowserToolsController implements AutoCloseable {
         return true;
       case DIAGNOSE:
         diagnostics.toggle();
+        return true;
+      case CAPTURE:
+        capture.toggle();
         return true;
       default:
         return false;
@@ -400,6 +408,7 @@ public final class BrowserToolsController implements AutoCloseable {
   public void close() {
     closed = true;
     diagnostics.close();
+    capture.close();
     handler.removeCallbacksAndMessages(null);
     if (dialog != null) dialog.dismiss();
     dialog = null;

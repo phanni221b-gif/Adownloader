@@ -1,0 +1,219 @@
+package com.adownloader.app.ui;
+
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import androidx.appcompat.app.AppCompatActivity;
+import com.adownloader.app.R;
+import com.adownloader.app.browser.BrowserSessionManager;
+import com.adownloader.app.browser.MediaExtensionManager;
+import com.adownloader.app.capture.MseCapture;
+import com.adownloader.app.download.TransferControl;
+import com.google.android.material.snackbar.Snackbar;
+import java.util.Locale;
+import java.util.concurrent.*;
+import org.json.JSONObject;
+
+/**
+ * Menu flow for play-while-saving: start a capture on the current page, show its progress while the
+ * page plays, and build and publish the file when the user stops it or the video ends.
+ */
+public final class CaptureUi implements AutoCloseable {
+  private static final ExecutorService worker =
+      Executors.newSingleThreadExecutor(
+          r -> {
+            Thread t = new Thread(r, "mse-capture-finish");
+            t.setDaemon(true);
+            return t;
+          });
+  private final AppCompatActivity activity;
+  private final BrowserSessionManager browser;
+  private final Handler handler = new Handler(Looper.getMainLooper());
+  private Snackbar running;
+  private boolean closed, finishing;
+
+  public CaptureUi(AppCompatActivity activity, BrowserSessionManager browser) {
+    this.activity = activity;
+    this.browser = browser;
+  }
+
+  public String menuTitle() {
+    return MseCapture.active() != null ? "재생 저장 끝내기 · 파일 만들기" : "재생하며 저장";
+  }
+
+  public void toggle() {
+    if (MseCapture.active() != null) finish();
+    else offerStart();
+  }
+
+  private void offerStart() {
+    UiSheets.action(
+        activity,
+        R.drawable.ic_download,
+        "재생하며 저장",
+        "다운로드가 막힌 영상을, 플레이어가 재생하면서 받은 데이터 그대로 저장합니다. "
+            + "영상을 처음부터 재생하고, 끝나면 자동으로 파일을 만듭니다. 재생 시간만큼 걸리며 "
+            + "그동안 화면을 켜 두고 이 탭에 머물러 주세요. 플레이어가 고른 화질로 저장되고, "
+            + "DRM 보호 영상은 저장할 수 없습니다.",
+        "취소",
+        "2배속으로 시작",
+        () -> begin(2),
+        "1배속으로 시작",
+        () -> begin(1));
+  }
+
+  private void begin(double rate) {
+    MediaExtensionManager extension = MediaExtensionManager.current();
+    if (extension == null || browser.getSession() == null) {
+      message("브라우저 확장이 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.");
+      return;
+    }
+    try {
+      MseCapture.start(activity, browser.getSession(), browser.getTitle());
+      int frames =
+          extension.capture(
+              browser.getSession(),
+              new JSONObject()
+                  .put("kind", "mse-start")
+                  .put("rate", rate)
+                  .put("restart", true)
+                  .put("play", true));
+      if (frames == 0) {
+        MseCapture capture = MseCapture.active();
+        if (capture != null) capture.discard();
+        message("이 페이지에 연결된 플레이어를 찾지 못했습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.");
+        return;
+      }
+    } catch (Exception e) {
+      message("재생 저장을 시작하지 못했습니다 (" + e.getClass().getSimpleName() + ").");
+      return;
+    }
+    showRunning();
+    tick();
+  }
+
+  private void showRunning() {
+    if (closed) return;
+    View root = activity.findViewById(R.id.app_root);
+    running =
+        Snackbar.make(root, "재생하며 저장 준비 중… 영상을 재생하세요.", Snackbar.LENGTH_INDEFINITE)
+            .setAction("끝내기", v -> finish());
+    running.show();
+  }
+
+  private void tick() {
+    if (closed || finishing) return;
+    MseCapture capture = MseCapture.active();
+    if (capture == null) return;
+    MseCapture.Stats s = capture.stats();
+    if (s.encrypted()) {
+      capture.discard();
+      stopPage();
+      dismissRunning();
+      message("DRM으로 보호된 영상이라 저장할 수 없습니다.");
+      return;
+    }
+    if (s.ended() && s.bytes() > 0) {
+      finish();
+      return;
+    }
+    if (running != null && running.isShown())
+      running.setText(
+          s.bytes() == 0
+              ? "재생하며 저장 중 · 영상을 재생하세요"
+              : "재생하며 저장 중 · "
+                  + megabytes(s.bytes())
+                  + (s.position() >= 0
+                      ? " · " + clock(s.position()) + (s.duration() > 0 ? " / " + clock(s.duration()) : "")
+                      : ""));
+    else if (running == null || !running.isShown()) showRunning();
+    handler.postDelayed(this::tick, 1000);
+  }
+
+  /** Reattach the running indicator after the activity is recreated. */
+  public void resume() {
+    if (MseCapture.active() != null && !finishing) {
+      showRunning();
+      tick();
+    }
+  }
+
+  private void finish() {
+    MseCapture capture = MseCapture.active();
+    if (capture == null || finishing) return;
+    finishing = true;
+    capture.stop();
+    stopPage();
+    dismissRunning();
+    Snackbar building =
+        Snackbar.make(activity.findViewById(R.id.app_root), "저장한 데이터로 파일을 만드는 중…", Snackbar.LENGTH_INDEFINITE);
+    building.show();
+    worker.execute(
+        () -> {
+          String result;
+          try {
+            MseCapture.Saved saved = capture.finish(new TransferControl());
+            result = "저장했습니다: Movies/Adownloader/" + saved.name() + " (" + megabytes(saved.bytes()) + ")";
+          } catch (MseCapture.CaptureException e) {
+            result = e.getMessage();
+          } catch (com.adownloader.app.download.DownloadError e) {
+            result =
+                e.category == com.adownloader.app.download.DownloadError.Category.DRM
+                    ? "DRM으로 보호된 영상이라 저장할 수 없습니다."
+                    : "파일을 만들지 못했습니다 (" + e.category + ").";
+          } catch (Exception e) {
+            String detail = String.valueOf(e.getMessage());
+            result =
+                detail.contains("ENOSPC")
+                    ? "저장 공간이 부족해 파일을 만들지 못했습니다."
+                    : "파일을 만들지 못했습니다 (" + e.getClass().getSimpleName() + ").";
+          }
+          String text = result;
+          handler.post(
+              () -> {
+                finishing = false;
+                building.dismiss();
+                if (!closed)
+                  Snackbar.make(activity.findViewById(R.id.app_root), text, Snackbar.LENGTH_LONG).show();
+              });
+        });
+  }
+
+  private void stopPage() {
+    MediaExtensionManager extension = MediaExtensionManager.current();
+    if (extension != null && browser.getSession() != null)
+      try {
+        extension.capture(browser.getSession(), new JSONObject().put("kind", "mse-stop"));
+      } catch (Exception ignored) {
+      }
+  }
+
+  private void dismissRunning() {
+    if (running != null) running.dismiss();
+    running = null;
+  }
+
+  private void message(String text) {
+    if (!closed)
+      Snackbar.make(activity.findViewById(R.id.app_root), text, Snackbar.LENGTH_LONG).show();
+  }
+
+  private static String megabytes(long bytes) {
+    return String.format(Locale.ROOT, "%.1fMB", bytes / 1048576.0);
+  }
+
+  private static String clock(double seconds) {
+    long s = (long) seconds;
+    return s >= 3600
+        ? String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+        : String.format(Locale.ROOT, "%02d:%02d", s / 60, s % 60);
+  }
+
+  @Override
+  public void close() {
+    // The capture itself outlives a recreated activity; only this controller's views go away.
+    closed = true;
+    handler.removeCallbacksAndMessages(null);
+    dismissRunning();
+  }
+}
