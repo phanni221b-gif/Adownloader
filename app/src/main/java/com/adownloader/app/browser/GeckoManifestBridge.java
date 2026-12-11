@@ -246,6 +246,31 @@ public final class GeckoManifestBridge implements MediaNetworkSession.Provider, 
     p.future.completeExceptionally(new DownloadError(DownloadError.Category.ACCESS_BLOCKED));
   }
 
+  // Appends from different frames are kept apart: a page can have players in several frames.
+  private JSONObject frameTag(JSONObject j, WebExtension.Port port) {
+    try {
+      j.put("frame", Integer.toHexString(System.identityHashCode(port)) + ":");
+    } catch (Exception ignored) {
+    }
+    return j;
+  }
+
+  /** Sends one command to every frame of this session that has a bound port. */
+  public synchronized int broadcast(GeckoSession session, JSONObject command) {
+    if (closed || session == null) return 0;
+    int sent = 0;
+    for (WebExtension.Port port : new ArrayList<>(new LinkedHashSet<>(ports.values()))) {
+      if (port.sender.session != session) continue;
+      try {
+        port.postMessage(command);
+        sent++;
+      } catch (Exception gone) {
+        ports.values().remove(port);
+      }
+    }
+    return sent;
+  }
+
   /**
    * Asks every frame of this session that has a bound port to report its media again as it is now
    * (see content.js adownloaderRescan). The page, its scripts and its playback are not touched.
@@ -284,6 +309,10 @@ public final class GeckoManifestBridge implements MediaNetworkSession.Provider, 
         if (ports.size() >= 64) ports.remove(ports.keySet().iterator().next());
         ports.put(tab + ":" + frame, port);
       }
+      return;
+    }
+    if (kind.startsWith("mse-")) {
+      com.adownloader.app.capture.MseCapture.receive(session, frameTag(j, port));
       return;
     }
     Pending p = pending.get(j.optString("id"));

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Adownloader Media Sniffer",
-  "version": "2.9.0",
+  "version": "2.10.0",
   "description": "Observes media network requests and page media resources for Adownloader.",
   "browser_specific_settings": {
     "gecko": {
@@ -32,6 +32,7 @@
       ],
       "js": [
         "content.js",
+        "mse_capture.js",
         "manifest_transport.js",
         "playback_diag.js"
       ],

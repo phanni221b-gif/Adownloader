@@ -45,6 +45,7 @@ public final class MediaExtensionManager implements AutoCloseable {
       BrowserSessionManager browser,
       StatusListener statusListener) {
     bridge = new GeckoManifestBridge(browser);
+    current = this;
     detectionWatchdog =
         new DetectionFailureWatchdog(
             context,
@@ -133,6 +134,18 @@ public final class MediaExtensionManager implements AutoCloseable {
               Log.e(TAG, "Unable to install built-in media extension");
               if (statusListener != null) statusListener.onExtensionError(error.getMessage());
             });
+  }
+
+  private static volatile MediaExtensionManager current;
+
+  /** The live extension manager of the running activity, or null. */
+  public static MediaExtensionManager current() {
+    return current;
+  }
+
+  /** Sends a play-while-saving command (mse-start / mse-stop) to every frame of the session. */
+  public int capture(org.mozilla.geckoview.GeckoSession session, org.json.JSONObject command) {
+    return closed ? 0 : bridge.broadcast(session, command);
   }
 
   /** Asks the frames of this session to report their media again; see GeckoManifestBridge. */
@@ -316,6 +329,7 @@ public final class MediaExtensionManager implements AutoCloseable {
   @Override
   public void close() {
     closed = true;
+    if (current == this) current = null;
     detectionWatchdog.close();
     bridge.close();
     cookies.close();
