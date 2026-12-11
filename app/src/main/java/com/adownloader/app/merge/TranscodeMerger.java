@@ -78,7 +78,11 @@ final class TranscodeMerger {
           // The usual reason every way fails: this device has no decoder for a 10-bit clip (many
           // phones decode their own 10-bit HEVC but not, say, 10-bit H.264). Name those clips.
           List<Integer> missing = undecodable(clips);
-          if (!missing.isEmpty() && (failed.code.contains("DECODING") || failed.code.contains("DECODER"))) {
+          // Without a decoder the export can also stall until the writer gives up (no frames
+          // arrive), which ends as a muxing timeout rather than a decoder error.
+          boolean noFrames =
+              failed.code.contains("DECODING") || failed.code.contains("DECODER") || failed.code.contains("MUXING_TIMEOUT");
+          if (!missing.isEmpty() && noFrames) {
             StringBuilder numbers = new StringBuilder();
             for (int n : missing) numbers.append(numbers.length() == 0 ? "" : "_").append(n);
             throw new MergeException(MergeException.Stage.MERGE, "HDR_DECODER_UNAVAILABLE_CLIPS_" + numbers, failed);
