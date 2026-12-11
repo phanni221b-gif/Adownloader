@@ -359,6 +359,121 @@ public class MergeIntegrationTest {
     assertEquals(0, MergeFixtures.rowsIn(FOLDER));
   }
 
+  /** Width x height of the decoded frame at each time (one retriever). */
+  private static List<String> sizesAt(Uri uri, List<Long> times) throws Exception {
+    List<String> out = new ArrayList<>();
+    try (MediaMetadataRetriever r = new MediaMetadataRetriever()) {
+      r.setDataSource(MergeFixtures.target(), uri);
+      for (long at : times) {
+        android.graphics.Bitmap frame = r.getFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST);
+        out.add(frame == null ? "none" : frame.getWidth() + "x" + frame.getHeight());
+        if (frame != null) frame.recycle();
+      }
+    }
+    return out;
+  }
+
+  /** Frame sizes a MediaCodec decoder reports while playing the whole file (output format changes). */
+  private static List<String> decoderSizes(Uri uri) throws Exception {
+    List<String> sizes = new ArrayList<>();
+    android.media.MediaExtractor ex = new android.media.MediaExtractor();
+    ex.setDataSource(MergeFixtures.target(), uri, null);
+    int track = -1;
+    for (int t = 0; t < ex.getTrackCount(); t++)
+      if (ex.getTrackFormat(t).getString(android.media.MediaFormat.KEY_MIME).startsWith("video/")) track = t;
+    ex.selectTrack(track);
+    android.media.MediaFormat format = ex.getTrackFormat(track);
+    android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(format.getString(android.media.MediaFormat.KEY_MIME));
+    codec.configure(format, null, null, 0);
+    codec.start();
+    android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+    boolean inputDone = false;
+    long deadline = SystemClock.elapsedRealtime() + 60_000;
+    try {
+      while (SystemClock.elapsedRealtime() < deadline) {
+        if (!inputDone) {
+          int in = codec.dequeueInputBuffer(10_000);
+          if (in >= 0) {
+            int n = ex.readSampleData(codec.getInputBuffer(in), 0);
+            if (n < 0) {
+              codec.queueInputBuffer(in, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+              inputDone = true;
+            } else {
+              codec.queueInputBuffer(in, 0, n, ex.getSampleTime(), 0);
+              ex.advance();
+            }
+          }
+        }
+        int out = codec.dequeueOutputBuffer(info, 10_000);
+        if (out == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+          android.media.MediaFormat f = codec.getOutputFormat();
+          int w = f.containsKey("crop-right") ? f.getInteger("crop-right") - f.getInteger("crop-left") + 1 : f.getInteger(android.media.MediaFormat.KEY_WIDTH);
+          int h = f.containsKey("crop-bottom") ? f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1 : f.getInteger(android.media.MediaFormat.KEY_HEIGHT);
+          String size = w + "x" + h;
+          if (sizes.isEmpty() || !sizes.get(sizes.size() - 1).equals(size)) sizes.add(size);
+        } else if (out >= 0) {
+          codec.releaseOutputBuffer(out, false);
+          if ((info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+        }
+      }
+    } finally {
+      codec.stop();
+      codec.release();
+      ex.release();
+    }
+    return sizes;
+  }
+
+  @Test
+  public void clipsOfDifferentSizesAreJoinedPlainlyWithoutReencoding() throws Exception {
+    // 320x180, 640x360 and portrait 180x320: the same codec and sound format, different sizes.
+    List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("wide.mp4"), MergeFixtures.file("portrait.mp4"));
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, request(inputs, MergePlanner.Mode.JOIN, "plain-join"));
+    assertEquals(MergePlanner.Method.JOIN, result.method);
+    // Sound is copied as it is: the output's audio samples are exactly the inputs', in order.
+    assertEquals(MergeFixtures.sampleHash(inputs, "audio"), MergeFixtures.sampleHash(List.of(result.output), "audio"));
+    assertEquals(List.of(0, 2, 4), coloursAt(result.output, midpoints(3, 2_000_000)));
+    List<String> frames = sizesAt(result.output, midpoints(3, 2_000_000));
+    List<String> decoder = decoderSizes(result.output);
+    Log.i("Adownloader", "MERGE_FACTS plain-join retrieverFrames=" + frames + " decoderOutputSizes=" + decoder);
+    assertEquals("a decoder switches to each clip's own size", List.of("320x180", "640x360", "180x320"), decoder);
+    long[] facts = MergeFixtures.facts(result.output);
+    assertEquals(6_000_000, facts[0], 300_000);
+    long skew = MergeFixtures.maxClipStartSkew(result.output, List.of(0L, 2_000_000L, 4_000_000L), List.of(2_000_000L, 2_000_000L, 2_000_000L));
+    assertTrue("skew " + skew, skew <= 100_000);
+  }
+
+  @Test
+  public void whenTheReencodeFailsTheClipsAreJoinedPlainly() throws Exception {
+    List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("wide.mp4"));
+    MergeEngine.Request r = request(inputs, MergePlanner.Mode.AUTO, "fallback-join");
+    r.beforeTranscode = () -> {
+      throw new MergeException(MergeException.Stage.MERGE, "TRANSCODE_ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED");
+    };
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, r);
+    assertEquals(MergePlanner.Method.JOIN, result.method);
+    JSONObject fallback = engine.report.getJSONObject("fallback");
+    assertEquals("TRANSCODE_ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED", fallback.getString("reason"));
+    assertEquals(List.of(0, 2), coloursAt(result.output, midpoints(2, 2_000_000)));
+    assertEquals(1, MergeFixtures.rowsIn(FOLDER));
+
+    // Not for a full disk: that stops as before.
+    MergeFixtures.deleteFolder(FOLDER);
+    MergeEngine.Request full = request(inputs, MergePlanner.Mode.AUTO, "fallback-full");
+    full.beforeTranscode = () -> {
+      throw new MergeException(MergeException.Stage.MERGE, "STORAGE_FULL");
+    };
+    try {
+      new MergeEngine(context).run(full, (s, p, x) -> {}, new TransferControl());
+      fail();
+    } catch (MergeException e) {
+      assertEquals("STORAGE_FULL", e.code);
+    }
+    assertEquals(0, MergeFixtures.rowsIn(FOLDER));
+  }
+
   @Test
   public void notEnoughSpaceIsRefusedBeforeWritingAndOriginalsStayIntact() throws Exception {
     List<Uri> inputs = MergeFixtures.colours(10);

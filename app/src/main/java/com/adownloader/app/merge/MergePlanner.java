@@ -14,7 +14,9 @@ public final class MergePlanner {
   public enum Mode {
     AUTO("자동"),
     LOSSLESS("무손실"),
-    COMPATIBLE("호환성 우선");
+    COMPATIBLE("호환성 우선"),
+    /** Clips put one after another without re-encoding, even when their size or quality differ. */
+    JOIN("단순 이어붙이기");
 
     public final String label;
 
@@ -25,8 +27,17 @@ public final class MergePlanner {
 
   public enum Method {
     STREAM_COPY,
-    TRANSCODE
+    TRANSCODE,
+    /**
+     * Stream copy across clips whose encoder settings or size differ: each clip's parameter sets
+     * travel with its first frame, so a player switches size there. Players handle such a size
+     * change differently (most switch; some keep the first size), which is why it is not lossless.
+     */
+    JOIN
   }
+
+  /** Video codecs whose parameter sets can travel in-band with a frame (Annex-B NAL units). */
+  static final Set<String> JOIN_VIDEO = Set.of("video/avc", "video/hevc");
 
   /** Codecs the MP4 writer can carry by stream copy (media3 Mp4Muxer's supported sample types). */
   static final Set<String> COPY_VIDEO =
@@ -61,6 +72,10 @@ public final class MergePlanner {
     public float frameRate;
     public boolean audio;
     public long totalDurationUs, estimatedBytes;
+    /** With TRANSCODE: the clips can also be joined plainly, used when the re-encode fails. */
+    public boolean joinFallback;
+    /** Why a plain join is not possible (empty when it is). */
+    public final List<String> joinBlockers = new ArrayList<>();
 
     public JSONObject toJson() {
       JSONObject o = new JSONObject();
@@ -72,6 +87,9 @@ public final class MergePlanner {
             .put("streamCopyCompatible", incompatibilities.isEmpty())
             .put("incompatibilities", new JSONArray(incompatibilities))
             .put("notes", new JSONArray(notes))
+            .put("joinPossible", joinBlockers.isEmpty())
+            .put("joinBlockers", new JSONArray(joinBlockers))
+            .put("joinFallback", joinFallback)
             .put("totalDurationMs", totalDurationUs / 1000)
             .put("estimatedBytes", estimatedBytes);
         if (method == Method.TRANSCODE)
@@ -123,6 +141,32 @@ public final class MergePlanner {
     return new ArrayList<>(out);
   }
 
+  /**
+   * Why the clips cannot simply be put one after another without re-encoding; empty when they can.
+   * The video codec must be the same (H.264 or HEVC, whose parameter sets can change in-band) and
+   * the sound must be the same format, since an MP4 audio track cannot change its format midway.
+   */
+  public static List<String> joinBlockers(List<ClipInfo> clips) {
+    Set<String> out = new LinkedHashSet<>();
+    if (clips.isEmpty()) return new ArrayList<>(out);
+    ClipInfo first = clips.get(0);
+    for (ClipInfo c : clips) {
+      if (!c.hasVideo) out.add("NO_VIDEO_TRACK");
+      else if (!JOIN_VIDEO.contains(c.videoMime)) out.add("JOIN_VIDEO_CODEC_UNSUPPORTED");
+      else if (!c.videoMime.equals(first.videoMime)) out.add("VIDEO_CODEC_DIFFERS");
+      if (c.rotation != first.rotation) out.add("ROTATION_DIFFERS");
+      if (c.hasAudio != first.hasAudio) out.add("AUDIO_PRESENCE_DIFFERS");
+      else if (c.hasAudio) {
+        if (!c.audioMime.equals(first.audioMime)) out.add("AUDIO_CODEC_DIFFERS");
+        else if (!COPY_AUDIO.contains(c.audioMime)) out.add("AUDIO_CODEC_NOT_MP4_COPYABLE");
+        else if (c.sampleRate != first.sampleRate || c.channels != first.channels)
+          out.add("AUDIO_FORMAT_DIFFERS");
+        else if (!c.audioConfig.equals(first.audioConfig)) out.add("AUDIO_CONFIG_DIFFERS");
+      }
+    }
+    return new ArrayList<>(out);
+  }
+
   public static Plan plan(List<ClipInfo> clips, Mode mode) {
     Plan plan = new Plan();
     plan.mode = mode;
@@ -146,7 +190,9 @@ public final class MergePlanner {
         return plan;
       }
     plan.incompatibilities.addAll(incompatibilities(clips));
+    plan.joinBlockers.addAll(joinBlockers(clips));
     boolean copyable = plan.incompatibilities.isEmpty();
+    boolean joinable = plan.joinBlockers.isEmpty();
     boolean universal = true;
     for (ClipInfo c : clips)
       if (!"video/avc".equals(c.videoMime) || (c.hasAudio && !"audio/mp4a-latm".equals(c.audioMime)))
@@ -164,8 +210,18 @@ public final class MergePlanner {
         plan.method = copyable && universal ? Method.STREAM_COPY : Method.TRANSCODE;
         if (copyable && !universal) plan.notes.add("REENCODE_FOR_PLAYER_COMPATIBILITY");
         break;
+      case JOIN:
+        if (copyable) plan.method = Method.STREAM_COPY;
+        else if (joinable) plan.method = Method.JOIN;
+        else {
+          plan.refused = true;
+          plan.refusal = "JOIN_NOT_POSSIBLE";
+          return plan;
+        }
+        break;
       default:
         plan.method = copyable ? Method.STREAM_COPY : Method.TRANSCODE;
+        plan.joinFallback = !copyable && joinable;
     }
     float minRate = Float.MAX_VALUE, maxRate = 0;
     for (ClipInfo c : clips)
@@ -249,7 +305,7 @@ public final class MergePlanner {
 
   /** An estimate (labelled as such in the UI), never a guarantee. */
   static long estimate(List<ClipInfo> clips, Plan plan) {
-    if (plan.method == Method.STREAM_COPY) {
+    if (plan.method == Method.STREAM_COPY || plan.method == Method.JOIN) {
       long sum = 0;
       for (ClipInfo c : clips)
         sum += c.fileBytes > 0 ? c.fileBytes : c.bitrate * c.durationUs / 8_000_000L;

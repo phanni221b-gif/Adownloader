@@ -144,6 +144,8 @@ public final class TaskText {
     if (code.startsWith("TRANSCODE_")) return "재인코딩 중 오류 (" + code.substring(10) + ")";
     if (code.startsWith("VERIFY_")) return "결과 파일 검증 실패 (" + code.substring(7) + ") · 결과를 저장하지 않았습니다";
     switch (code) {
+      case "JOIN_NOT_POSSIBLE":
+        return "단순 이어붙이기를 할 수 없습니다 (영상 코덱이나 음성 형식이 다르거나 화면 방향이 다름). 자동 또는 호환성 우선을 선택하세요";
       case "LOSSLESS_NOT_POSSIBLE":
         return "영상 규격이 달라 무손실 병합을 할 수 없습니다. 자동 또는 호환성 우선을 선택하세요";
       case "DRM_PROTECTED_INPUT":
@@ -201,6 +203,8 @@ public final class TaskText {
         return "프레임레이트가 다름";
       case "TIMESTAMPS_NORMALIZED":
         return "시작 타임스탬프 보정";
+      case "JOIN_VIDEO_CODEC_UNSUPPORTED":
+        return "단순 이어붙이기를 지원하지 않는 영상 코덱 (H.264·HEVC만 가능)";
       case "REENCODE_FOR_PLAYER_COMPATIBILITY":
         return "호환성을 위해 H.264/AAC로 변환";
       default:

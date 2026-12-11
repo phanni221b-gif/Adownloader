@@ -152,7 +152,7 @@ public final class BatchSheet {
     ((ChipGroup) content.findViewById(R.id.batch_merge_mode)).setOnCheckedStateChangeListener((g, ids) -> {
       if (ids.isEmpty()) return;
       int id = ids.get(0);
-      mode = id == R.id.batch_mode_lossless ? MergePlanner.Mode.LOSSLESS : id == R.id.batch_mode_compatible ? MergePlanner.Mode.COMPATIBLE : MergePlanner.Mode.AUTO;
+      mode = id == R.id.batch_mode_lossless ? MergePlanner.Mode.LOSSLESS : id == R.id.batch_mode_compatible ? MergePlanner.Mode.COMPATIBLE : id == R.id.batch_mode_join ? MergePlanner.Mode.JOIN : MergePlanner.Mode.AUTO;
     });
     content.findViewById(R.id.batch_start_button).setOnClickListener(v -> start());
     shown.addAll(BatchPlan.sorted(entries, sort));

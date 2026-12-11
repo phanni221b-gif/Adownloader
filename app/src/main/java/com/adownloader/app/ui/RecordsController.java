@@ -93,10 +93,13 @@ public final class RecordsController {
                                         || row.optString("jobState").equals("CANCELED")
                                         || row.optString("jobState").equals("NEEDS_REFRESH"))
                             .count();
-                    if (failures && count == 0) {
+                    com.adownloader.app.tasks.TaskManager tasks = com.adownloader.app.tasks.TaskManager.get(activity);
+                    int taskCount = tasks.clearable(failures).size();
+                    if (failures && count == 0 && taskCount == 0) {
                       Toast.makeText(activity, "정리할 실패·취소 기록이 없습니다.", Toast.LENGTH_SHORT).show();
                       return true;
                     }
+                    String tasksLine = taskCount > 0 ? "\n병합·일괄 작업 " + taskCount + "개도 함께 정리합니다." : "";
                     UiSheets.action(
                         activity,
                         R.drawable.ic_download,
@@ -104,16 +107,20 @@ public final class RecordsController {
                         failures
                             ? "실패·취소·차단된 다운로드 기록 "
                                 + count
-                                + "개를 정리할까요?\n받다 만 임시 데이터도 지워집니다. 완료된 파일과 진행 중인 작업은 유지됩니다."
-                            : "목록 기록만 지웁니다. 저장한 영상은 유지됩니다.",
+                                + "개를 정리할까요?"
+                                + tasksLine
+                                + "\n받다 만 임시 데이터도 지워집니다. 완료된 파일과 진행 중인 작업은 유지됩니다."
+                            : "목록 기록만 지웁니다." + tasksLine + "\n저장한 영상과 병합 결과는 유지됩니다.",
                         "취소",
                         failures ? "기록 정리" : "기록 지우기",
-                        () ->
-                            com.adownloader.app.jobs.DownloadJobs.get(activity)
-                                .clearHistory(
-                                    item.getItemId() == 1
-                                        ? com.adownloader.app.jobs.DownloadJobStore.State.COMPLETED
-                                        : com.adownloader.app.jobs.DownloadJobStore.State.FAILED),
+                        () -> {
+                          com.adownloader.app.jobs.DownloadJobs.get(activity)
+                              .clearHistory(
+                                  failures
+                                      ? com.adownloader.app.jobs.DownloadJobStore.State.FAILED
+                                      : com.adownloader.app.jobs.DownloadJobStore.State.COMPLETED);
+                          tasks.clearFinished(failures, removed -> refresh(false));
+                        },
                         null,
                         null);
                     return true;

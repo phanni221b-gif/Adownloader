@@ -339,6 +339,21 @@ public final class DownloadJobs {
         });
   }
 
+  /**
+   * Removes the records of these finished jobs (completed, failed, canceled or blocked), as the
+   * list cleanup does for a removed batch: saved files stay, unfinished temporary data goes. Jobs
+   * still running are left alone.
+   */
+  public void clearRecords(Set<Long> ids) {
+    commands.execute(
+        () -> {
+          for (long id : ids) {
+            if (active.containsKey(id) || refreshing.containsKey(id)) continue;
+            if (store.clearFinishedRecord(id)) cancelHistoryNotification(id);
+          }
+        });
+  }
+
   private void cancelHistoryNotification(long id) {
     context.getSystemService(android.app.NotificationManager.class).cancel("job:" + id, 0);
   }

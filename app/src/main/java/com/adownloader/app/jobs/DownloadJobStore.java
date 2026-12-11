@@ -494,6 +494,14 @@ public final class DownloadJobStore extends SQLiteOpenHelper {
     if (job != null && clearableFailure(job.state)) clearTerminalRecord(id, job.state);
   }
 
+  /** Removes one completed or failed/canceled job's record; false when it is not finished. */
+  public synchronized boolean clearFinishedRecord(long id) {
+    Job job = get(id);
+    if (job == null || !(job.state == State.COMPLETED || clearableFailure(job.state))) return false;
+    clearTerminalRecord(id, job.state);
+    return get(id) == null;
+  }
+
   private void clearTerminalRecord(long id, State expected) {
     if (cleanup(id)) {
       int deleted =

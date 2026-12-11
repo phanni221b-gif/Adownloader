@@ -616,6 +616,71 @@ public final class TaskManager {
     }
   }
 
+  /** States the list cleanup leaves alone: work that is still going on or waiting to go on. */
+  private boolean busy(TaskStore.Task t) {
+    return runningMerges.containsKey(t.id)
+        || ACTIVE.equals(t.state)
+        || PAUSED.equals(t.state)
+        || HELD.equals(t.state)
+        || MERGING.equals(t.state)
+        || QUEUED.equals(t.state)
+        || RUNNING.equals(t.state);
+  }
+
+  private static boolean finishedAs(TaskStore.Task t, boolean failures) {
+    if (!failures) return COMPLETED.equals(t.state);
+    return FAILED.equals(t.state)
+        || MERGE_FAILED.equals(t.state)
+        || CANCELED.equals(t.state)
+        || INTERRUPTED.equals(t.state)
+        || NEEDS_DECISION.equals(t.state)
+        || COMPLETED_WITH_FAILURES.equals(t.state);
+  }
+
+  /**
+   * Batch and merge tasks the list cleanup removes: the completed ones, or (with {@code failures})
+   * the failed, canceled, interrupted and partly failed ones, with the merge tasks of a removed
+   * batch. Running or waiting work is never included.
+   */
+  public List<TaskStore.Task> clearable(boolean failures) {
+    List<TaskStore.Task> all = store.tasks();
+    Set<Long> picked = new LinkedHashSet<>();
+    for (TaskStore.Task t : all) if (!busy(t) && finishedAs(t, failures)) picked.add(t.id);
+    for (TaskStore.Task t : all) {
+      if (t.parent <= 0 || !picked.contains(t.parent)) continue;
+      if (busy(t)) picked.remove(t.parent);
+      else picked.add(t.id);
+    }
+    List<TaskStore.Task> out = new ArrayList<>();
+    for (TaskStore.Task t : all) if (picked.contains(t.id)) out.add(t);
+    return out;
+  }
+
+  /**
+   * Removes {@link #clearable} tasks from the list, and the download records of their batch items
+   * (saved videos and merge results stay; unfinished temporary data of failed items is deleted).
+   */
+  public void clearFinished(boolean failures, java.util.function.IntConsumer done) {
+    work.execute(
+        () -> {
+          List<TaskStore.Task> targets = clearable(failures);
+          Set<Long> memberJobs = new HashSet<>();
+          for (TaskStore.Task t : targets)
+            if (t.kind == TaskStore.Kind.BATCH)
+              for (TaskStore.Item i : store.items(t.id)) if (i.job > 0) memberJobs.add(i.job);
+          int removed = 0;
+          for (TaskStore.Task t : targets) {
+            if (runningMerges.containsKey(t.id)) continue;
+            store.delete(t.id);
+            TaskNotifications.clear(context, t.id);
+            removed++;
+          }
+          if (!memberJobs.isEmpty()) jobs.clearRecords(memberJobs);
+          int count = removed;
+          if (done != null) main.post(() -> done.accept(count));
+        });
+  }
+
   public void delete(long task) {
     work.execute(
         () -> {
@@ -732,7 +797,18 @@ public final class TaskManager {
           .put("deletedSources", result.deletedSources)
           .put("keptSources", result.keptSources);
       store.settings(id, now);
-      store.task(id, COMPLETED, "완료 · " + (result.method == MergePlanner.Method.STREAM_COPY ? "무손실 병합" : "호환성 병합"), 100, "");
+      boolean fellBack = engine.report.optJSONObject("fallback") != null;
+      store.task(
+          id,
+          COMPLETED,
+          "완료 · "
+              + (result.method == MergePlanner.Method.STREAM_COPY
+                  ? "무손실 병합"
+                  : result.method == MergePlanner.Method.JOIN
+                      ? (fellBack ? "재인코딩 실패로 단순 이어붙이기" : "단순 이어붙이기")
+                      : "호환성 병합"),
+          100,
+          "");
       finishParent(task, true, "");
       TaskNotifications.mergeDone(context, store.task(id), true);
     } catch (TransferControl.Stopped stopped) {

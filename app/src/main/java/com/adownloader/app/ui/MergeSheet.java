@@ -112,7 +112,7 @@ public final class MergeSheet {
     ((ChipGroup) content.findViewById(R.id.merge_mode)).setOnCheckedStateChangeListener((g, ids) -> {
       if (ids.isEmpty()) return;
       int id = ids.get(0);
-      mode = id == R.id.merge_mode_lossless ? MergePlanner.Mode.LOSSLESS : id == R.id.merge_mode_compatible ? MergePlanner.Mode.COMPATIBLE : MergePlanner.Mode.AUTO;
+      mode = id == R.id.merge_mode_lossless ? MergePlanner.Mode.LOSSLESS : id == R.id.merge_mode_compatible ? MergePlanner.Mode.COMPATIBLE : id == R.id.merge_mode_join ? MergePlanner.Mode.JOIN : MergePlanner.Mode.AUTO;
       replan();
     });
     autoName = firstClipName();
@@ -195,11 +195,15 @@ public final class MergeSheet {
     StringBuilder text = new StringBuilder();
     if (plan.refused) text.append("병합할 수 없음: ").append(TaskText.mergeCode(plan.refusal) == null ? plan.refusal : TaskText.mergeCode(plan.refusal));
     else if (plan.method == MergePlanner.Method.STREAM_COPY) text.append("무손실 병합 (재인코딩 없음 · 원본 화질과 음질 그대로)");
-    else
+    else if (plan.method == MergePlanner.Method.JOIN)
+      text.append("단순 이어붙이기 (재인코딩 없음 · 영상마다 원래 크기와 화질 그대로)\n플레이어에 따라 화면 크기가 바뀌는 지점에서 잠깐 어색하거나 크기가 첫 영상에 맞춰질 수 있습니다");
+    else {
       text.append("호환성 병합 (재인코딩) · ")
           .append(plan.width).append("×").append(plan.height)
           .append(" · H.264").append(plan.audio ? "/AAC" : "")
           .append(" · 최대 ").append(Math.round(plan.frameRate)).append("fps");
+      if (plan.joinFallback) text.append("\n재인코딩이 이 기기에서 실패하면 단순 이어붙이기로 저장합니다");
+    }
     List<String> reasons = new ArrayList<>();
     for (String r : plan.incompatibilities) reasons.add(TaskText.incompatibility(r));
     for (String n : plan.notes) reasons.add(TaskText.incompatibility(n));

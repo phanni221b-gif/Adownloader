@@ -165,4 +165,47 @@ public class MergePlannerTest {
     assertEquals("clip.mp4", MergeEngine.fileName("clip.MP4"));
     assertTrue(MergeEngine.fileName("  ").startsWith("병합 영상 "));
   }
+
+  @Test
+  public void differentSizesAndSettingsCanBeJoinedPlainly() {
+    List<ClipInfo> clips = new ArrayList<>(same(1));
+    ClipInfo portrait = clip("video/avc", 720, 1280, true);
+    portrait.videoConfig = "other-sps";
+    clips.add(portrait);
+    clips.add(clip("video/avc", 1920, 1080, true));
+    MergePlanner.Plan join = MergePlanner.plan(clips, MergePlanner.Mode.JOIN);
+    assertFalse(join.refused);
+    assertEquals(MergePlanner.Method.JOIN, join.method);
+    assertTrue(join.joinBlockers.isEmpty());
+    // Automatic still re-encodes, and may fall back to the plain join.
+    MergePlanner.Plan auto = MergePlanner.plan(clips, MergePlanner.Mode.AUTO);
+    assertEquals(MergePlanner.Method.TRANSCODE, auto.method);
+    assertTrue(auto.joinFallback);
+    // Identical clips: a plain join is just a lossless join.
+    assertEquals(MergePlanner.Method.STREAM_COPY, MergePlanner.plan(same(3), MergePlanner.Mode.JOIN).method);
+  }
+
+  @Test
+  public void plainJoinNeedsOneVideoCodecAndOneSoundFormat() {
+    List<ClipInfo> codecs = new ArrayList<>(same(1));
+    codecs.add(clip("video/hevc", 1280, 720, true));
+    MergePlanner.Plan a = MergePlanner.plan(codecs, MergePlanner.Mode.JOIN);
+    assertTrue(a.refused);
+    assertEquals("JOIN_NOT_POSSIBLE", a.refusal);
+    assertTrue(a.joinBlockers.contains("VIDEO_CODEC_DIFFERS"));
+    assertFalse(MergePlanner.plan(codecs, MergePlanner.Mode.AUTO).joinFallback);
+
+    List<ClipInfo> sound = new ArrayList<>(same(1));
+    ClipInfo mono = clip("video/avc", 640, 360, true);
+    mono.channels = 1;
+    sound.add(mono);
+    assertTrue(MergePlanner.plan(sound, MergePlanner.Mode.JOIN).joinBlockers.contains("AUDIO_FORMAT_DIFFERS"));
+
+    List<ClipInfo> silent = new ArrayList<>(same(1));
+    silent.add(clip("video/avc", 640, 360, false));
+    assertTrue(MergePlanner.plan(silent, MergePlanner.Mode.JOIN).joinBlockers.contains("AUDIO_PRESENCE_DIFFERS"));
+
+    List<ClipInfo> vp9 = List.of(clip("video/x-vnd.on2.vp9", 1280, 720, true), clip("video/x-vnd.on2.vp9", 640, 360, true));
+    assertTrue(MergePlanner.plan(vp9, MergePlanner.Mode.JOIN).joinBlockers.contains("JOIN_VIDEO_CODEC_UNSUPPORTED"));
+  }
 }
