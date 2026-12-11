@@ -231,6 +231,66 @@ public class TerminalCleanupIntegrationTest {
     }
   }
 
+  /**
+   * "완료 기록 지우기" also removes completed batch and merge tasks; "실패·취소 기록 정리" also removes
+   * failed, interrupted and partly failed ones with their merge tasks and their items' download
+   * records. Running work stays.
+   */
+  @Test
+  public void listCleanupAlsoRemovesFinishedBatchAndMergeTasks() throws Exception {
+    DownloadJobs jobs = DownloadJobs.get(context);
+    var tasks = com.adownloader.app.tasks.TaskManager.get(context);
+    assertTrue(tasks.waitReady(30_000));
+    JSONObject request = new JSONObject().put("url", "https://fixture.test/media");
+    long failedMember = jobs.store.enqueue("tasks-" + UUID.randomUUID(), "VIDEO", "failed member", "fixture.test", request);
+    long doneMember = jobs.store.enqueue("tasks-" + UUID.randomUUID(), "VIDEO", "done member", "fixture.test", request);
+    long runningMember = jobs.store.enqueue("tasks-" + UUID.randomUUID(), "VIDEO", "running member", "fixture.test", request);
+    jobs.store.state(failedMember, DownloadJobStore.State.FAILED, "");
+    jobs.store.state(doneMember, DownloadJobStore.State.COMPLETED, "");
+    jobs.store.state(runningMember, DownloadJobStore.State.PAUSED, "");
+    var store = tasks.store;
+    var BATCH = com.adownloader.app.tasks.TaskStore.Kind.BATCH;
+    var MERGE = com.adownloader.app.tasks.TaskStore.Kind.MERGE;
+    long doneMerge = store.create(MERGE, "done merge", com.adownloader.app.tasks.TaskManager.COMPLETED, null);
+    long failedBatch = store.create(BATCH, "failed batch", com.adownloader.app.tasks.TaskManager.MERGE_FAILED, null);
+    long failedChild = store.create(MERGE, "failed batch merge", com.adownloader.app.tasks.TaskManager.FAILED, null);
+    store.parent(failedChild, failedBatch);
+    store.link(store.addItem(failedBatch, 0, 1, "1", "", "", "", null, "", com.adownloader.app.tasks.TaskManager.I_FAILED), failedMember);
+    store.link(store.addItem(failedBatch, 1, 2, "2", "", "", "", null, "", com.adownloader.app.tasks.TaskManager.DONE), doneMember);
+    long interrupted = store.create(MERGE, "interrupted merge", com.adownloader.app.tasks.TaskManager.INTERRUPTED, null);
+    long running = store.create(BATCH, "running batch", com.adownloader.app.tasks.TaskManager.PAUSED, null);
+    store.link(store.addItem(running, 0, 1, "1", "", "", "", null, "", com.adownloader.app.tasks.TaskManager.I_PAUSED), runningMember);
+    try {
+      java.util.concurrent.CountDownLatch completed = new java.util.concurrent.CountDownLatch(1);
+      tasks.clearFinished(false, n -> completed.countDown());
+      assertTrue(completed.await(10, java.util.concurrent.TimeUnit.SECONDS));
+      assertNull("completed merge removed", store.task(doneMerge));
+      assertNotNull(store.task(failedBatch));
+      assertNotNull(store.task(interrupted));
+
+      java.util.concurrent.CountDownLatch failures = new java.util.concurrent.CountDownLatch(1);
+      tasks.clearFinished(true, n -> failures.countDown());
+      assertTrue(failures.await(10, java.util.concurrent.TimeUnit.SECONDS));
+      assertNull("failed batch removed", store.task(failedBatch));
+      assertNull("its merge removed with it", store.task(failedChild));
+      assertNull("interrupted merge removed", store.task(interrupted));
+      assertNotNull("paused batch kept", store.task(running));
+      long until = System.currentTimeMillis() + 10_000;
+      while (System.currentTimeMillis() < until && (jobs.store.get(failedMember) != null || jobs.store.get(doneMember) != null))
+        Thread.sleep(100);
+      assertNull("the removed batch's failed download record is gone", jobs.store.get(failedMember));
+      assertNull("the removed batch's finished download record is gone", jobs.store.get(doneMember));
+      assertNotNull("a running batch's download stays", jobs.store.get(runningMember));
+    } finally {
+      for (long id : new long[] {doneMerge, failedBatch, failedChild, interrupted, running}) store.delete(id);
+      for (long id : new long[] {failedMember, doneMember, runningMember})
+        if (jobs.store.get(id) != null) {
+          jobs.store.state(id, DownloadJobStore.State.CANCELED, "");
+          jobs.store.clearFailedOrCanceled(id);
+        }
+    }
+  }
+
   @Test
   public void staleFailedOrCanceledStateCannotDeleteAlreadyPublishedMedia() throws Exception {
     for (var state : List.of(DownloadJobStore.State.FAILED, DownloadJobStore.State.CANCELED)) {

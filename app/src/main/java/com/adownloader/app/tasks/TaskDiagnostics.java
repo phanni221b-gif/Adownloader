@@ -105,6 +105,7 @@ public final class TaskDiagnostics {
         .put("failedStage", engine.optString("failedStage"))
         .put("failure", engine.optString("failure"))
         .put("failureDetail", engine.optString("failureDetail"))
+        .put("fallback", engine.optJSONObject("fallback") == null ? JSONObject.NULL : engine.optJSONObject("fallback"))
         .put("publishedAs", engine.optString("publishedAs"))
         .put("publishAttempts", engine.optJSONArray("publishAttempts") == null ? new JSONArray() : engine.optJSONArray("publishAttempts"))
         .put("codecCompatibility", plan == null ? JSONObject.NULL : new JSONObject()

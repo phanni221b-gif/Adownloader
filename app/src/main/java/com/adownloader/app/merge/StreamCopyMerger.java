@@ -47,6 +47,23 @@ final class StreamCopyMerger {
       TransferControl control,
       Listener listener)
       throws Exception {
+    return merge(context, inputs, clips, output, control, listener, false);
+  }
+
+  /**
+   * With {@code join}, clips may differ in size and encoder settings (same codec): the parameter
+   * sets of every later clip (its SPS/PPS, or VPS/SPS/PPS) are written in front of its first video
+   * frame, so a decoder switches to that clip's settings there.
+   */
+  static Timeline merge(
+      Context context,
+      List<Uri> inputs,
+      List<ClipInfo> clips,
+      FileDescriptor output,
+      TransferControl control,
+      Listener listener,
+      boolean join)
+      throws Exception {
     Timeline timeline = new Timeline();
     MediaMuxerCompat muxer = new MediaMuxerCompat(output, MediaMuxerCompat.OUTPUT_FORMAT_MP4);
     try {
@@ -83,6 +100,7 @@ final class StreamCopyMerger {
             throw new MergeException(MergeException.Stage.MERGE, "TRACK_MISSING_IN_CLIP_" + (i + 1));
           extractor.selectTrack(videoIn);
           if (audioIn >= 0) extractor.selectTrack(audioIn);
+          byte[] parameterSets = join && i > 0 ? parameterSets(extractor.getTrackFormat(videoIn)) : null;
           long start = Long.MAX_VALUE;
           if (clip.firstVideoUs != Long.MIN_VALUE) start = Math.min(start, clip.firstVideoUs);
           if (audioIn >= 0 && clip.firstAudioUs != Long.MIN_VALUE) start = Math.min(start, clip.firstAudioUs);
@@ -113,13 +131,22 @@ final class StreamCopyMerger {
             long time = extractor.getSampleTime();
             long out = Math.max(0, offset + (time - start));
             boolean isVideo = track == videoIn;
+            ByteBuffer sample = buffer;
+            if (isVideo && parameterSets != null) {
+              // This clip's own parameter sets go with its first frame (in-band, Annex-B).
+              sample = ByteBuffer.allocateDirect(parameterSets.length + count);
+              sample.put(parameterSets).put(buffer);
+              sample.flip();
+              count = sample.limit();
+              parameterSets = null;
+            }
             info.set(
                 0,
                 count,
                 out,
                 (flags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0 ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
             try {
-              muxer.writeSampleData(isVideo ? videoOut : audioOut, buffer, info);
+              muxer.writeSampleData(isVideo ? videoOut : audioOut, sample, info);
             } catch (RuntimeException failure) {
               if (MergeException.noSpace(failure))
                 throw new MergeException(MergeException.Stage.MERGE, "STORAGE_FULL", failure);
@@ -178,6 +205,25 @@ final class StreamCopyMerger {
         // stop() already reported the failure; release only frees the descriptor copy.
       }
     }
+  }
+
+  /**
+   * A video format's parameter sets as Annex-B NAL units (csd-0 then csd-1, each starting with a
+   * start code, as MediaExtractor gives them); null when the format has none.
+   */
+  static byte[] parameterSets(MediaFormat format) {
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    for (String key : new String[] {"csd-0", "csd-1", "csd-2"}) {
+      if (!format.containsKey(key)) continue;
+      ByteBuffer csd = format.getByteBuffer(key).duplicate();
+      byte[] bytes = new byte[csd.remaining()];
+      csd.get(bytes);
+      boolean startCode =
+          bytes.length > 4 && bytes[0] == 0 && bytes[1] == 0 && (bytes[2] == 1 || (bytes[2] == 0 && bytes[3] == 1));
+      if (!startCode) return null;
+      out.write(bytes, 0, bytes.length);
+    }
+    return out.size() == 0 ? null : out.toByteArray();
   }
 
   /** {video track, audio track} (first of each kind), -1 when absent. */
