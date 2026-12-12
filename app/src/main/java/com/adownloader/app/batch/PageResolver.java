@@ -149,7 +149,8 @@ public final class PageResolver {
     capture = null;
     startTries = 0;
     resent = false;
-    if (work.capture) CaptureService.update(context, "재생 저장 · 페이지 여는 중", work.label, -1);
+    if (work.capture)
+      CaptureService.update(context, captureName(work), "재생 저장 · 페이지 여는 중", -1, DOWNLOAD_ICON, waitingNote());
     browser.loadWorker(worker, work.page);
     main.postDelayed(
         () -> {
@@ -178,7 +179,8 @@ public final class PageResolver {
       main.postDelayed(this::next, 1_000);
       return;
     }
-    if (capture) CaptureService.update(context, "재생 저장 · 인터넷 연결 대기 중", "연결되면 이어서 진행합니다", -1);
+    if (capture)
+      CaptureService.update(context, "재생 저장 · 인터넷 연결 대기 중", "연결되면 이어서 진행합니다", -1, DOWNLOAD_ICON, waitingNote());
     main.postDelayed(() -> waitForNetwork(capture), 5_000);
   }
 
@@ -289,9 +291,11 @@ public final class PageResolver {
         work.item, percent, s.bytes(), s.duration() > 0 ? (long) (s.duration() * 1000) : -1, s.height());
     CaptureService.update(
         context,
-        "재생 저장 중 · " + percent + "%",
-        String.format(Locale.ROOT, "%.1fMB · ", s.bytes() / 1048576.0) + work.label,
-        percent);
+        captureName(work),
+        "재생 저장 " + percent + "% · " + String.format(Locale.ROOT, "%.1fMB", s.bytes() / 1048576.0),
+        percent,
+        DOWNLOAD_ICON,
+        waitingNote());
     main.postDelayed(() -> pollCapture(work), 1_000);
   }
 
@@ -332,7 +336,7 @@ public final class PageResolver {
 
   private void finishCapture(TaskManager.PageWork work) {
     MseCapture done = capture;
-    CaptureService.update(context, "재생 저장 · 파일 만드는 중", work.label, -1);
+    CaptureService.update(context, captureName(work), "재생 저장 · 파일 만드는 중", -1, DOWNLOAD_ICON, waitingNote());
     done.stop();
     try {
       extension.capture(worker.session, new org.json.JSONObject().put("kind", "mse-stop"));
@@ -486,6 +490,20 @@ public final class PageResolver {
     return true;
   }
 
+  private static final int DOWNLOAD_ICON = android.R.drawable.stat_sys_download,
+      RENAME_ICON = android.R.drawable.ic_menu_edit;
+
+  /** The video being saved, as the notification names it. */
+  private static String captureName(TaskManager.PageWork work) {
+    return work.label == null || work.label.isBlank() ? "재생 저장" : work.label;
+  }
+
+  /** Under a capture's notification: a file-name run waiting for the queue to finish. */
+  private String waitingNote() {
+    if (retitles.isEmpty() || retitling != null) return "재생 저장";
+    return "재생 저장 · 이름 정리 대기 중 (" + retitles.size() + "개)";
+  }
+
   private boolean retitleRenaming;
 
   /**
@@ -496,8 +514,10 @@ public final class PageResolver {
     if (retitleResult == null && retitles.isEmpty() && retitling == null && !retitleRenaming)
       return null;
     if (retitleRenaming) return "이름 정리: 파일 이름 바꾸는 중 (" + retitleTotal + "개)";
-    if (retitling == null && retitleDone == 0 && current != null)
-      return "이름 정리 대기 중: 재생 저장 대기열이 끝나면 시작합니다 (" + retitleTotal + "개)";
+    if (retitling == null && current != null)
+      return retitleDone == 0
+          ? "이름 정리 대기 중: 재생 저장 대기열이 끝나면 시작합니다 (" + retitleTotal + "개)"
+          : "이름 정리 잠시 멈춤: 재생 저장이 끝나면 이어서 합니다 (" + retitleDone + " / " + retitleTotal + ")";
     return "이름 정리 중: 페이지 " + Math.min(retitleDone + 1, retitleTotal) + " / " + retitleTotal + " 확인";
   }
 
@@ -522,9 +542,11 @@ public final class PageResolver {
                 });
     CaptureService.update(
         context,
-        "재생 저장 파일 이름 정리 중",
-        (retitleDone + 1) + " / " + retitleTotal,
-        retitleTotal == 0 ? -1 : retitleDone * 100 / retitleTotal);
+        "이름 정리 중: 페이지 " + (retitleDone + 1) + " / " + retitleTotal + " 확인",
+        "영상은 받지 않고 게시물 제목만 읽습니다",
+        retitleTotal == 0 ? -1 : retitleDone * 100 / retitleTotal,
+        RENAME_ICON,
+        "이름 정리");
     MseCapture.clearProbe(worker.session);
     browser.loadWorker(worker, r.page);
     main.postDelayed(() -> pollRetitle(r), 500);
@@ -580,6 +602,8 @@ public final class PageResolver {
                   List<Object[]> found_ = new ArrayList<>(retitleFound);
                   retitleFound.clear();
                   retitleRenaming = true;
+                  CaptureService.update(
+                      context, "이름 정리: 파일 이름 바꾸는 중", retitleTotal + "개", -1, RENAME_ICON, "이름 정리");
                   // Renamed once every page was read: a title several posts of a site share is
                   // the site's name, so those files keep their names.
                   io.execute(
