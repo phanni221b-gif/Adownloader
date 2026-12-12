@@ -63,6 +63,10 @@ public final class PageResolver {
   private TaskManager.Retitle retitling;
   private int retitleTotal, retitleDone, retitleRenamed, retitleUntitled, retitleDuplicates, retitleRedo;
   private java.util.function.Consumer<String> retitleResult;
+  private java.util.function.Consumer<List<TaskManager.Retitle>> retitleDuplicatesFound;
+  /** Each checked file of the run (its post, completeness, length, size) and its record. */
+  private final List<com.adownloader.app.capture.Duplicates.Entry> retitleChecked = new ArrayList<>();
+  private final Map<Long, TaskManager.Retitle> retitleById = new HashMap<>();
   private long captureStartedAt, lastGrowth, lastBytes;
   private int startTries;
   private boolean resent;
@@ -465,9 +469,16 @@ public final class PageResolver {
    * to read its title (nothing is played or saved), and the file is renamed. One run at a time;
    * false when a run is already going. {@code result} gets a one-line summary on the main thread.
    */
-  public boolean retitle(List<TaskManager.Retitle> targets, java.util.function.Consumer<String> result) {
+  public boolean retitle(
+      List<TaskManager.Retitle> targets,
+      java.util.function.Consumer<String> result,
+      java.util.function.Consumer<List<TaskManager.Retitle>> duplicatesFound) {
     if (closed || retitling != null || !retitles.isEmpty()) return false;
     retitles.addAll(targets);
+    retitleChecked.clear();
+    retitleById.clear();
+    for (TaskManager.Retitle r : targets) retitleById.put(r.item, r);
+    retitleDuplicatesFound = duplicatesFound;
     retitleTotal = targets.size();
     retitleDone = retitleRenamed = retitleUntitled = retitleRedo = 0;
     Map<String, Integer> pages = new HashMap<>();
@@ -541,22 +552,46 @@ public final class PageResolver {
           // until the new one is complete.
           com.adownloader.app.capture.SavedCheck.Result check =
               com.adownloader.app.capture.SavedCheck.check(context, android.net.Uri.parse(r.uri));
-          boolean redo = check != null && check.incomplete(pageSeconds);
-          if (redo) tasks.captureRedo(r.item);
+          boolean incomplete = check != null && check.incomplete(pageSeconds);
+          com.adownloader.app.capture.Duplicates.Entry entry =
+              new com.adownloader.app.capture.Duplicates.Entry(
+                  mediaPath(r.page),
+                  r.item,
+                  check != null && !incomplete,
+                  check == null ? 0 : check.seconds(),
+                  size(r.uri));
           main.post(
               () -> {
                 retitleDone++;
                 if (renamed) retitleRenamed++;
                 else retitleUntitled++;
-                if (redo) retitleRedo++;
+                retitleChecked.add(entry);
                 retitling = null;
                 if (worker != null) {
                   worker.stopped = null;
                   browser.loadWorker(worker, "about:blank");
                 }
                 if (retitles.isEmpty()) {
+                  // Per post keep the most complete file; only it is saved again when incomplete.
+                  com.adownloader.app.capture.Duplicates.Plan plan =
+                      com.adownloader.app.capture.Duplicates.plan(retitleChecked);
+                  for (com.adownloader.app.capture.Duplicates.Entry keep : plan.keep())
+                    if (!keep.complete() && keep.seconds() > 0) {
+                      tasks.captureRedo(keep.id());
+                      retitleRedo++;
+                    }
+                  List<TaskManager.Retitle> extra = new ArrayList<>();
+                  for (com.adownloader.app.capture.Duplicates.Entry e : plan.remove()) {
+                    TaskManager.Retitle found = retitleById.get(e.id());
+                    if (found != null) extra.add(found);
+                  }
+                  retitleDuplicates = extra.size();
                   java.util.function.Consumer<String> result = retitleResult;
+                  java.util.function.Consumer<List<TaskManager.Retitle>> duplicatesFound =
+                      retitleDuplicatesFound;
                   retitleResult = null;
+                  retitleDuplicatesFound = null;
+                  if (duplicatesFound != null && !extra.isEmpty()) duplicatesFound.accept(extra);
                   if (result != null)
                     result.accept(
                         "이름 정리 끝: "
@@ -565,12 +600,21 @@ public final class PageResolver {
                             + retitleRenamed
                             + "개를 게시물 제목으로 바꿨습니다"
                             + (retitleUntitled > 0 ? " · 제목을 읽지 못함 " + retitleUntitled + "개" : "")
-                            + (retitleDuplicates > 0 ? " · 같은 게시물에서 받은 중복 " + retitleDuplicates + "개" : "")
+                            + (retitleDuplicates > 0 ? " · 같은 게시물 중복 " + retitleDuplicates + "개" : "")
                             + (retitleRedo > 0 ? " · 불완전 의심 " + retitleRedo + "개는 대기열에서 다시 받습니다" : ""));
                 }
                 main.postDelayed(this::next, 300);
               });
         });
+  }
+
+  private long size(String uri) {
+    try (android.os.ParcelFileDescriptor fd =
+        context.getContentResolver().openFileDescriptor(android.net.Uri.parse(uri), "r")) {
+      return fd == null ? -1 : fd.getStatSize();
+    } catch (Exception gone) {
+      return -1;
+    }
   }
 
   /** Renames the saved file (Android keeps names unique in the folder); true when it now has the title. */

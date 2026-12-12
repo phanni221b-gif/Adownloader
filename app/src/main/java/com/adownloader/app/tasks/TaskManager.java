@@ -495,6 +495,44 @@ public final class TaskManager {
         });
   }
 
+  /**
+   * Deletes duplicate saved captures the person confirmed: the file, then its record (a one-page
+   * task goes away, an item of a larger batch is marked canceled). {@code done} gets
+   * {deleted, failed} on the work thread.
+   */
+  public void removeDuplicates(List<Retitle> duplicates, java.util.function.Consumer<int[]> done) {
+    work.execute(
+        () -> {
+          int deleted = 0, failed = 0;
+          for (Retitle r : duplicates) {
+            TaskStore.Item item = store.item(r.item);
+            if (item == null || !r.uri.equals(item.uri)) {
+              failed++;
+              continue;
+            }
+            boolean gone;
+            try {
+              gone =
+                  context.getContentResolver().delete(android.net.Uri.parse(r.uri), null, null) > 0;
+            } catch (RuntimeException refused) {
+              gone = false;
+            }
+            if (!gone) {
+              failed++;
+              continue;
+            }
+            deleted++;
+            if (store.items(item.task).size() <= 1) store.delete(item.task);
+            else {
+              store.itemUri(item.id, "", -1);
+              store.item(item.id, I_CANCELED, "DUPLICATE_REMOVED", -1, -1, -1);
+            }
+          }
+          sync();
+          done.accept(new int[] {deleted, failed});
+        });
+  }
+
   private void keepReport(long item, JSONObject report) {
     if (report == null) return;
     try {
