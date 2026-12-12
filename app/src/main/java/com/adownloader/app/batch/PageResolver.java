@@ -486,6 +486,21 @@ public final class PageResolver {
     return true;
   }
 
+  private boolean retitleRenaming;
+
+  /**
+   * What the file-name run is doing, for the downloads tab: waiting behind the save queue, reading
+   * page n of N, or renaming; null when no run is going.
+   */
+  public String retitleStatus() {
+    if (retitleResult == null && retitles.isEmpty() && retitling == null && !retitleRenaming)
+      return null;
+    if (retitleRenaming) return "이름 정리: 파일 이름 바꾸는 중 (" + retitleTotal + "개)";
+    if (retitling == null && retitleDone == 0 && current != null)
+      return "이름 정리 대기 중: 재생 저장 대기열이 끝나면 시작합니다 (" + retitleTotal + "개)";
+    return "이름 정리 중: 페이지 " + Math.min(retitleDone + 1, retitleTotal) + " / " + retitleTotal + " 확인";
+  }
+
   private void loadRetitle() {
     if (closed) return;
     TaskManager.Retitle r = retitles.poll();
@@ -564,6 +579,7 @@ public final class PageResolver {
                   retitleResult = null;
                   List<Object[]> found_ = new ArrayList<>(retitleFound);
                   retitleFound.clear();
+                  retitleRenaming = true;
                   // Renamed once every page was read: a title several posts of a site share is
                   // the site's name, so those files keep their names.
                   io.execute(
@@ -585,7 +601,11 @@ public final class PageResolver {
                           if (ok) retitleRenamed++;
                           else retitleUntitled++;
                         }
-                        main.post(() -> retitleSummary(result));
+                        main.post(
+                            () -> {
+                              retitleRenaming = false;
+                              retitleSummary(result);
+                            });
                       });
                 }
                 main.postDelayed(this::next, 300);
