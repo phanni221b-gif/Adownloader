@@ -86,7 +86,10 @@ public final class CaptureUi implements AutoCloseable {
   private String pageTitle(String url) {
     com.adownloader.app.media.MediaDetector detector = browser.getDetector();
     String title = detector == null ? null : detector.titleOf(url);
-    return title == null || title.isBlank() ? browser.getTitle() : title;
+    if (title != null && !title.isBlank()) return title;
+    String tab = browser.getTitle();
+    // A tab title other posts of the site share is the site's name.
+    return com.adownloader.app.media.SiteTitles.shared(url, tab) ? "" : tab;
   }
 
   /** Adds the visible page to the save queue (one page at a time, on a hidden page). */

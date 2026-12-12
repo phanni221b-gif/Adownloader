@@ -267,6 +267,15 @@ public final class MediaExtensionManager implements AutoCloseable {
       return;
     }
     if ("page-meta".equals(json.optString("kind"))) {
+      org.json.JSONArray titles = json.optJSONArray("titles");
+      if (titles != null) {
+        java.util.List<String> list = new java.util.ArrayList<>();
+        for (int i = 0; i < titles.length() && i < 8; i++) {
+          String t = titles.optString(i, "").trim();
+          if (!t.isEmpty()) list.add(t.substring(0, Math.min(300, t.length())));
+        }
+        detector.pageTitles(json.optString("pageUrl"), list);
+      }
       detector.pageTitle(json.optString("pageUrl"), json.optString("title"));
       return;
     }

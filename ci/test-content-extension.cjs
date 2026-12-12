@@ -1,13 +1,13 @@
 'use strict';
 const assert=require('assert/strict'),fs=require('fs'),vm=require('vm');
-function fixture(top=true){
+function fixture(top=true,extra={}){
  const sent=[],selectors=new Map(),listeners={},intervals=[],state={fullQueries:0,children:[]};let mutation,resources;
  const element=(tag,src='')=>({nodeType:1,tagName:tag.toUpperCase(),src,currentSrc:src,currentTime:0,paused:true,_events:{},addEventListener(n,fn){this._events[n]=fn;},fire(n){this._events[n]?.();},matches(q){return q.split(',').includes(tag);},getAttribute(q){return q==='src'?src:null;},querySelectorAll(){return[];}});
  const root={nodeType:1,matches:()=>false,querySelectorAll(){state.fullQueries++;return state.children;}};
  const document={documentElement:root,title:'Document - Example',querySelector:q=>selectors.get(q)||null,addEventListener:(name,fn)=>listeners[name]=fn};
- const location={href:'https://example.test/post',hostname:'example.test'},window={addEventListener:(name,fn)=>listeners[name]=fn};window.top=top?window:{};
+ const location={href:'https://example.test/post',hostname:'example.test',origin:'https://example.test',pathname:'/post',search:''},window={addEventListener:(name,fn)=>listeners[name]=fn};window.top=top?window:{};
  const browser={runtime:{sendMessage(m){sent.push(m);return Promise.resolve({tabId:1});},sendNativeMessage(){return Promise.resolve();}}};
- const context=vm.createContext({document,window,location,browser,URL,WeakMap,WeakSet,Set,Map,Promise,performance:{now:()=>0,getEntriesByType:()=>[]},MutationObserver:class{constructor(fn){mutation=fn;}observe(){}disconnect(){}},PerformanceObserver:class{constructor(fn){resources=fn;}observe(){}disconnect(){}},setInterval:fn=>(intervals.push(fn),intervals.length),clearInterval:()=>{}});
+ const context=vm.createContext({document,window,location,browser,URL,WeakMap,WeakSet,Set,Map,Promise,performance:{now:()=>0,getEntriesByType:()=>[]},MutationObserver:class{constructor(fn){mutation=fn;}observe(){}disconnect(){}},PerformanceObserver:class{constructor(fn){resources=fn;}observe(){}disconnect(){}},setInterval:fn=>(intervals.push(fn),intervals.length),clearInterval:()=>{},...extra});
  vm.runInContext(fs.readFileSync('app/src/main/assets/media_sniffer/content.js','utf8'),context);
  return{context,sent,selectors,state,location,element,mutate:records=>mutation(records),resources:e=>resources({getEntries:()=>e}),intervals,root};
 }
@@ -32,5 +32,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  assert.equal(live.paused,false,'the rescan does not touch playback');
  r.context.adownloaderRescan();await flush();assert.equal(count('candidate')-c0,4,'a second rescan again sends each address once');
  live.paused=true;const s0=count('stream-signal',x=>x.signal==='RESCAN');assert.equal(r.context.adownloaderRescan(),0);await flush();assert.equal(count('stream-signal',x=>x.signal==='RESCAN')-s0,1,'with nothing playing the page summary is still refreshed');}
+ {const g=fixture();const meta=async()=>{g.mutate([{type:'attributes',attributeName:'content',target:{}}]);await flush();return g.sent.filter(x=>x.kind==='page-meta').at(-1);};
+  g.selectors.set('meta[property="og:title"]',{content:'사이트 공통 제목'});g.selectors.set('h1',{textContent:' 실제  게시물 제목 '});const m=await meta();assert.equal(m.pageTitle,'사이트 공통 제목');assert.equal(JSON.stringify(m.pageTitles),JSON.stringify(['사이트 공통 제목','실제 게시물 제목','Document']),'every title candidate goes to the app, which skips site-wide ones');}
  console.log('Content metadata priority, late title, incremental DOM/resources, SPA and iframe isolation, app rescan: PASS');
 })().catch(error=>{console.error(error);process.exitCode=1;});
