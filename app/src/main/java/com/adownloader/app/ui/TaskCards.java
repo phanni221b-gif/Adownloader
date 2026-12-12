@@ -44,7 +44,11 @@ final class TaskCards extends RecyclerView.Adapter<TaskCards.Holder> {
     TaskStore.Task t = rows.get(position);
     boolean batch = t.kind == TaskStore.Kind.BATCH;
     String multi = "MULTI_PAGE".equals(t.settings.optString("kind")) ? " · 여러 페이지" : "";
-    h.kind.setText(batch ? "일괄 다운로드" + multi : "영상 병합");
+    boolean capture = batch && t.settings.optBoolean("capture");
+    h.kind.setText(
+        capture
+            ? (t.settings.optBoolean("manual") ? "재생 저장 · 이 탭" : "재생 저장 대기열") + multi
+            : batch ? "일괄 다운로드" + multi : "영상 병합");
     h.icon.setImageResource(batch ? R.drawable.ic_download : R.drawable.ic_media);
     h.title.setText(t.title);
     String state = batch ? TaskText.batchState(t.state) : TaskText.mergeState(t.state);
@@ -78,7 +82,8 @@ final class TaskCards extends RecyclerView.Adapter<TaskCards.Holder> {
     String s = t.state;
     if (batch) {
       if (TaskManager.ACTIVE.equals(s)) {
-        button(h.primary, "일시정지", () -> tasks().pause(t.id));
+        // A capture follows the page's player and cannot be paused, only canceled.
+        if (!t.settings.optBoolean("capture")) button(h.primary, "일시정지", () -> tasks().pause(t.id));
         button(h.secondary, "취소", () -> confirmCancel(t));
       } else if (TaskManager.PAUSED.equals(s)) {
         button(h.primary, "재개", () -> tasks().resume(t.id));
@@ -205,6 +210,7 @@ final class TaskCards extends RecyclerView.Adapter<TaskCards.Holder> {
   private void showDetails(TaskStore.Task t, List<TaskStore.Item> items) {
     View content = activity.getLayoutInflater().inflate(R.layout.sheet_list, null);
     boolean batch = t.kind == TaskStore.Kind.BATCH;
+    boolean capture = batch && t.settings.optBoolean("capture");
     ((TextView) content.findViewById(R.id.sheet_title)).setText(t.title);
     int done = 0, failed = 0;
     for (TaskStore.Item i : items) {
@@ -248,13 +254,22 @@ final class TaskCards extends RecyclerView.Adapter<TaskCards.Holder> {
               else selected.remove(i.id);
             });
             List<String> info = new ArrayList<>();
-            info.add(batch ? TaskText.itemState(i.state) : (i.durationMs > 0 ? DownloadHistory.duration(i.durationMs) : ""));
+            info.add(
+                batch
+                    ? (capture ? TaskText.captureItemState(i.state) : TaskText.itemState(i.state))
+                    : (i.durationMs > 0 ? DownloadHistory.duration(i.durationMs) : ""));
             if (batch && i.percent > 0 && !TaskManager.DONE.equals(i.state)) info.add(i.percent + "%");
-            if (i.bytes > 0) info.add(DownloadHistory.size(activity, i.bytes) + (i.total > 0 ? " / " + DownloadHistory.size(activity, i.total) : ""));
+            if (i.bytes > 0)
+              info.add(
+                  DownloadHistory.size(activity, i.bytes)
+                      + (i.total > 0 && !capture ? " / " + DownloadHistory.size(activity, i.total) : ""));
             if (!i.pageHost.isEmpty()) info.add(i.pageHost);
             String reason = TaskText.error(i.error);
             h.info.setText(String.join(" · ", info) + (reason.isEmpty() ? "" : "\n" + reason));
             h.info.setTextColor(activity.getColor(TaskManagerStates.failed(i.state) ? R.color.danger : R.color.ink_muted));
+            if (TaskManager.DONE.equals(i.state) && !i.uri.isEmpty())
+              h.itemView.setOnClickListener(v -> MediaOpener.open(activity, i.uri, "video/mp4"));
+            else h.itemView.setOnClickListener(null);
             LinearProgressIndicator bar = h.itemView.findViewById(R.id.entry_progress);
             boolean moving = TaskManager.DOWNLOADING.equals(i.state) || TaskManager.I_PAUSED.equals(i.state);
             bar.setVisibility(moving ? View.VISIBLE : View.GONE);

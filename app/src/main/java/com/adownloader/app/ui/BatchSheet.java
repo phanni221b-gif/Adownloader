@@ -46,6 +46,8 @@ public final class BatchSheet {
   private BatchPlan.Sort sort = BatchPlan.Sort.NUMBER_ASC;
   private BatchPlan.Save save = BatchPlan.Save.EACH;
   private MergePlanner.Mode mode = MergePlanner.Mode.AUTO;
+  /** Save each page with play-while-saving (the save queue) instead of downloading it. */
+  private boolean capture;
   private int duplicates;
   private View content;
   private BottomSheetDialog dialog;
@@ -154,6 +156,11 @@ public final class BatchSheet {
       int id = ids.get(0);
       mode = id == R.id.batch_mode_lossless ? MergePlanner.Mode.LOSSLESS : id == R.id.batch_mode_compatible ? MergePlanner.Mode.COMPATIBLE : id == R.id.batch_mode_join ? MergePlanner.Mode.JOIN : MergePlanner.Mode.AUTO;
     });
+    ((ChipGroup) content.findViewById(R.id.batch_method)).setOnCheckedStateChangeListener((g, ids) -> {
+      if (ids.isEmpty()) return;
+      capture = ids.get(0) == R.id.batch_method_capture;
+      refresh();
+    });
     content.findViewById(R.id.batch_start_button).setOnClickListener(v -> start());
     shown.addAll(BatchPlan.sorted(entries, sort));
     dialog = UiSheets.show(activity, content, true);
@@ -181,8 +188,13 @@ public final class BatchSheet {
     String text = "예상 저장공간: " + need + (save == BatchPlan.Save.BOTH ? " (개별 + 병합)" : "");
     if (free >= 0) text += "\n사용 가능: " + DownloadHistory.size(activity, free);
     if (save.merges()) text += "\n모든 영상이 받아지고 검증된 뒤, 위 순서대로 병합합니다.";
+    if (capture)
+      text +=
+          "\n재생 저장: 페이지를 하나씩 숨은 페이지로 열어 플레이어가 받는 데이터를 고속 저장합니다. "
+              + "다운로드가 막힌 사이트용이며, 끝날 때까지 앱을 열어 두어야 합니다.";
     ((TextView) content.findViewById(R.id.batch_estimate)).setText(text);
-    ((TextView) content.findViewById(R.id.batch_start_button)).setText("다운로드 시작 (" + chosen.size() + "개)");
+    ((TextView) content.findViewById(R.id.batch_start_button))
+        .setText((capture ? "재생 저장 시작 (" : "다운로드 시작 (") + chosen.size() + "개)");
     content.findViewById(R.id.batch_start_button).setEnabled(!chosen.isEmpty() && (!save.merges() || chosen.size() >= 2));
   }
 
@@ -201,7 +213,8 @@ public final class BatchSheet {
       settings
           .put("save", save.name())
           .put("sort", sort.name())
-          .put("mergeMode", mode.name());
+          .put("mergeMode", mode.name())
+          .put("capture", capture);
     } catch (Exception ignored) {
     }
     dialog.dismiss();
@@ -217,7 +230,7 @@ public final class BatchSheet {
               if (task <= 0) notice.accept("일괄 다운로드를 시작하지 못했습니다.");
               else
                 notice.accept(
-                    "일괄 다운로드 " + queued + "개를 등록했습니다" + (dupes > 0 ? " (중복 " + dupes + "개 제외)" : "") + ".");
+                    (capture ? "재생 저장 대기열에 " : "일괄 다운로드 ") + queued + "개를 등록했습니다" + (dupes > 0 ? " (중복 " + dupes + "개 제외)" : "") + ".");
             });
   }
 

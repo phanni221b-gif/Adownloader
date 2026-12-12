@@ -93,12 +93,16 @@ public final class TaskManager {
   /** A page item handed to the page resolver. */
   public static final class PageWork {
     public final long task, item;
-    public final String page;
+    public final String page, label;
+    /** Saved by play-while-saving (the page's own player) instead of an ordinary download. */
+    public final boolean capture;
 
-    PageWork(long task, long item, String page) {
+    PageWork(long task, long item, String page, String label, boolean capture) {
       this.task = task;
       this.item = item;
       this.page = page;
+      this.label = label == null ? "" : label;
+      this.capture = capture;
     }
   }
 
@@ -178,7 +182,8 @@ public final class TaskManager {
           try {
             // One page's videos, or several pages (by address, or collected with their videos).
             Set<String> pagesOfBatch = new HashSet<>();
-            boolean addressOnly = false;
+            boolean capture = settings.optBoolean("capture");
+            boolean addressOnly = capture;
             for (BatchSource s : sources) {
               if (s.candidate == null) addressOnly = true;
               pagesOfBatch.add(BatchPlan.pageKey(s.candidate != null ? s.candidate.getPageUrl() : s.page));
@@ -187,7 +192,16 @@ public final class TaskManager {
             id = store.create(TaskStore.Kind.BATCH, title, ACTIVE, settings);
             Set<String> seenMedia = new HashSet<>(), seenPages = new HashSet<>();
             int position = 0;
-            for (BatchSource s : sources) {
+            for (BatchSource source : sources) {
+              // Play-while-saving works per page: a video found on a page is saved from that page.
+              BatchSource s =
+                  capture && source.candidate != null
+                      ? new BatchSource(
+                          source.number,
+                          source.label,
+                          null,
+                          source.page != null ? source.page : source.candidate.getPageUrl())
+                      : source;
               if (s.candidate != null) {
                 String key = MediaIdentity.hash(s.candidate.getIdentityKey());
                 if (!seenMedia.add(key)) {
@@ -263,7 +277,12 @@ public final class TaskManager {
                   for (TaskStore.Item i : store.items(t.id))
                     if (WAITING.equals(i.state)) {
                       store.item(i.id, CHECKING, "", 0, -1, -2);
-                      return new PageWork(t.id, i.id, store.secret(i.id).optString("page"));
+                      return new PageWork(
+                          t.id,
+                          i.id,
+                          store.secret(i.id).optString("page"),
+                          i.label.isBlank() ? t.title : i.label,
+                          t.settings.optBoolean("capture"));
                     }
                 }
                 return null;
@@ -290,7 +309,9 @@ public final class TaskManager {
     work.execute(
         () -> {
           TaskStore.Item current = store.item(item);
-          if (current != null && CHECKING.equals(current.state)) store.item(item, WAITING, "", 0, -1, -2);
+          if (current != null
+              && (CHECKING.equals(current.state) || (current.job <= 0 && DOWNLOADING.equals(current.state))))
+            store.item(item, WAITING, "", 0, 0, -1);
         });
   }
 
@@ -318,6 +339,85 @@ public final class TaskManager {
           link(item, candidate);
           sync();
         });
+  }
+
+  // ---------------------------------------------------------------- play-while-saving
+
+  /** Items of capture batches the user canceled while their page was being saved. */
+  private final Set<Long> canceledCaptures = ConcurrentHashMap.newKeySet();
+
+  /**
+   * A play-while-saving entry in the downloads tab: a one-page capture batch. {@code queued} waits
+   * for the save queue (hidden page, one at a time); otherwise it is the capture running now on the
+   * visible tab. The callback gets the item id (or -1).
+   */
+  public void createCapture(String title, String page, boolean queued, java.util.function.LongConsumer callback) {
+    work.execute(
+        () -> {
+          long item = -1;
+          try {
+            JSONObject settings =
+                new JSONObject()
+                    .put("capture", true)
+                    .put("manual", !queued)
+                    .put("save", BatchPlan.Save.EACH.name())
+                    .put("kind", "SINGLE_PAGE");
+            long id = store.create(TaskStore.Kind.BATCH, title == null || title.isBlank() ? host(page) : title, ACTIVE, settings);
+            String pageKey = BatchPlan.pageKey(page);
+            JSONObject secret = new JSONObject().put("page", page).put("origin", "page");
+            item =
+                store.addItem(
+                    id, 0, 1, title == null ? "" : title, host(page), MediaIdentity.hash(pageKey), "", secret, "",
+                    queued ? WAITING : DOWNLOADING);
+          } catch (Exception failed) {
+            item = -1;
+          }
+          sync();
+          if (queued) notifyPageWork();
+          long result = item;
+          if (callback != null) main.post(() -> callback.accept(result));
+        });
+  }
+
+  /** Progress of a running capture (bytes received so far, percent of the video's length). */
+  public void captureProgress(long item, int percent, long bytes) {
+    work.execute(
+        () -> {
+          TaskStore.Item current = store.item(item);
+          if (current == null || !(CHECKING.equals(current.state) || DOWNLOADING.equals(current.state))) return;
+          store.item(item, DOWNLOADING, "", Math.max(0, Math.min(99, percent)), bytes, -1);
+          requestSync();
+        });
+  }
+
+  /** The capture became a saved file. */
+  public void captureDone(long item, String uri, long bytes, String note) {
+    work.execute(
+        () -> {
+          canceledCaptures.remove(item);
+          TaskStore.Item current = store.item(item);
+          if (current == null || !(CHECKING.equals(current.state) || DOWNLOADING.equals(current.state))) return;
+          store.item(item, DONE, note == null ? "" : note, 100, bytes, bytes);
+          store.itemUri(item, uri, -1);
+          sync();
+        });
+  }
+
+  /** The capture could not be saved; the item stops with {@code state} and the reason code. */
+  public void captureFailed(long item, String state, String error) {
+    work.execute(
+        () -> {
+          canceledCaptures.remove(item);
+          TaskStore.Item current = store.item(item);
+          if (current == null || !(CHECKING.equals(current.state) || DOWNLOADING.equals(current.state))) return;
+          store.item(item, state, error, -1, -1, -2);
+          sync();
+        });
+  }
+
+  /** True once the user canceled this capture item: its capture should stop without saving. */
+  public boolean captureCanceled(long item) {
+    return canceledCaptures.contains(item);
   }
 
   public void requestSync() {
@@ -531,6 +631,7 @@ public final class TaskManager {
           for (TaskStore.Item i : store.items(task)) {
             if (DONE.equals(i.state) || EXCLUDED.equals(i.state) || failedState(i.state)) continue;
             if (i.job > 0) jobs.action(i.job, "CANCEL", null);
+            else if (t.settings.optBoolean("capture")) canceledCaptures.add(i.id);
             store.item(i.id, I_CANCELED, "", -1, -1, -2);
           }
           for (TaskStore.Task child : store.tasks())
@@ -911,8 +1012,12 @@ public final class TaskManager {
         deleteRecursively(workDirectory(t.id));
       }
       if (t.kind == TaskStore.Kind.BATCH)
-        for (TaskStore.Item i : store.items(t.id))
+        for (TaskStore.Item i : store.items(t.id)) {
           if (CHECKING.equals(i.state)) store.item(i.id, WAITING, "", 0, -1, -2);
+          // A capture keeps its data in memory and in the app's cache: it cannot outlive the app.
+          if (i.job <= 0 && DOWNLOADING.equals(i.state) && t.settings.optBoolean("capture"))
+            store.item(i.id, I_FAILED, "CAPTURE_INTERRUPTED", -1, -1, -2);
+        }
     }
   }
 }

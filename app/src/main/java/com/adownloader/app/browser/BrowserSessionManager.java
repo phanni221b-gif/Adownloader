@@ -474,6 +474,11 @@ public final class BrowserSessionManager {
     return active == null ? "" : active.title;
   }
 
+  /** Address of the visible tab's page ("" when none). */
+  public String getUrl() {
+    return active == null ? "" : active.url;
+  }
+
   public void load(String url) {
     if (active != null && url != null && !url.isBlank()) {
       active.policy.beginUserNavigation(url);
