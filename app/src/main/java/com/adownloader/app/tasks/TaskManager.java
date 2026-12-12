@@ -381,38 +381,171 @@ public final class TaskManager {
 
   /** Progress of a running capture (bytes received so far, percent of the video's length). */
   public void captureProgress(long item, int percent, long bytes) {
+    captureProgress(item, percent, bytes, -1, 0);
+  }
+
+  /** As above, with the video's length and picture height once the player knows them. */
+  public void captureProgress(long item, int percent, long bytes, long durationMs, int height) {
     work.execute(
         () -> {
           TaskStore.Item current = store.item(item);
           if (current == null || !(CHECKING.equals(current.state) || DOWNLOADING.equals(current.state))) return;
+          if (durationMs > 0 && Math.abs(current.durationMs - durationMs) > 1000) store.duration(item, durationMs);
+          if (height > 0)
+            try {
+              JSONObject secret = store.secret(item);
+              if (secret.optInt("height") != height) store.secret(item, secret.put("height", height));
+            } catch (Exception ignored) {
+            }
           store.item(item, DOWNLOADING, "", Math.max(0, Math.min(99, percent)), bytes, -1);
           requestSync();
         });
   }
 
-  /** The capture became a saved file. */
-  public void captureDone(long item, String uri, long bytes, String note) {
+  /** The capture became a saved file; {@code report} is kept for the diagnostic file. */
+  public void captureDone(long item, String uri, long bytes, String note, JSONObject report) {
     work.execute(
         () -> {
           canceledCaptures.remove(item);
           TaskStore.Item current = store.item(item);
           if (current == null || !(CHECKING.equals(current.state) || DOWNLOADING.equals(current.state))) return;
+          keepReport(item, report);
           store.item(item, DONE, note == null ? "" : note, 100, bytes, bytes);
           store.itemUri(item, uri, -1);
+          // A complete copy replaces an earlier incomplete file of the same page: only now is it removed.
+          try {
+            JSONObject secret = store.secret(item);
+            String old = secret.optString("replaces");
+            if (!old.isEmpty()) {
+              if (!old.equals(uri)) context.getContentResolver().delete(Uri.parse(old), null, null);
+              secret.remove("replaces");
+              store.secret(item, secret);
+            }
+          } catch (Exception kept) {
+            // The old file stays; nothing is lost.
+          }
           sync();
         });
   }
 
   /** The capture could not be saved; the item stops with {@code state} and the reason code. */
   public void captureFailed(long item, String state, String error) {
+    captureFailed(item, state, error, null);
+  }
+
+  /** As above, keeping the capture's report for the diagnostic file. */
+  public void captureFailed(long item, String state, String error, JSONObject report) {
     work.execute(
         () -> {
           canceledCaptures.remove(item);
           TaskStore.Item current = store.item(item);
           if (current == null || !(CHECKING.equals(current.state) || DOWNLOADING.equals(current.state))) return;
+          keepReport(item, report);
           store.item(item, state, error, -1, -1, -2);
           sync();
         });
+  }
+
+  /**
+   * The capture missed part of the video: the page is saved again from the start, at most twice;
+   * after that the item fails as incomplete (nothing incomplete is ever marked saved).
+   */
+  public void captureIncomplete(long item, JSONObject report) {
+    work.execute(
+        () -> {
+          canceledCaptures.remove(item);
+          TaskStore.Item current = store.item(item);
+          if (current == null || !(CHECKING.equals(current.state) || DOWNLOADING.equals(current.state))) return;
+          keepReport(item, report);
+          int attempts = 0;
+          try {
+            JSONObject secret = store.secret(item);
+            attempts = secret.optInt("incomplete") + 1;
+            store.secret(item, secret.put("incomplete", attempts));
+          } catch (Exception ignored) {
+          }
+          if (attempts <= 2) store.item(item, WAITING, "", 0, 0, -1);
+          else store.item(item, I_FAILED, "CAPTURE_INCOMPLETE", -1, -1, -2);
+          sync();
+          if (attempts <= 2) notifyPageWork();
+        });
+  }
+
+  /**
+   * A saved capture turned out incomplete: its page is saved again from the start. The old file is
+   * kept until the new one is saved complete (then removed), so a failed retry loses nothing.
+   */
+  public void captureRedo(long item) {
+    work.execute(
+        () -> {
+          TaskStore.Item current = store.item(item);
+          if (current == null || !DONE.equals(current.state) || current.uri.isEmpty()) return;
+          try {
+            JSONObject secret = store.secret(item);
+            secret.put("replaces", current.uri).remove("incomplete");
+            store.secret(item, secret);
+          } catch (Exception unreadable) {
+            return;
+          }
+          store.itemUri(item, "", -1);
+          store.item(item, WAITING, "", 0, 0, -1);
+          store.task(current.task, ACTIVE, null, -1, "");
+          sync();
+          notifyPageWork();
+        });
+  }
+
+  private void keepReport(long item, JSONObject report) {
+    if (report == null) return;
+    try {
+      JSONObject secret = store.secret(item);
+      secret.put("captureReport", report);
+      store.secret(item, secret);
+    } catch (Exception ignored) {
+      // Only the diagnostic file loses it.
+    }
+  }
+
+  /** The page's own title (the post title) became known: the entry and its file are named after it. */
+  public void captureTitle(long item, String title) {
+    if (title == null || title.isBlank()) return;
+    work.execute(
+        () -> {
+          TaskStore.Item current = store.item(item);
+          if (current == null) return;
+          TaskStore.Task task = store.task(current.task);
+          if (task == null || !task.settings.optBoolean("capture")) return;
+          boolean single = store.items(current.task).size() == 1;
+          // A one-page entry is named after its page; in a batch only the item is.
+          store.rename(single ? current.task : -1, item, title);
+        });
+  }
+
+  /** A saved play-while-saving file and the page it came from (for naming it after the post). */
+  public static final class Retitle {
+    public final long item;
+    public final String page, uri;
+
+    Retitle(long item, String page, String uri) {
+      this.item = item;
+      this.page = page;
+      this.uri = uri;
+    }
+  }
+
+  /** Every saved play-while-saving file still listed, with its page (work thread or any thread). */
+  public List<Retitle> retitleTargets() {
+    List<Retitle> out = new ArrayList<>();
+    for (TaskStore.Task t : store.tasks()) {
+      if (t.kind != TaskStore.Kind.BATCH || !t.settings.optBoolean("capture")) continue;
+      for (TaskStore.Item i : store.items(t.id)) {
+        if (!DONE.equals(i.state) || i.uri.isEmpty()) continue;
+        String page = store.secret(i.id).optString("page");
+        if (!page.isEmpty()) out.add(new Retitle(i.id, page, i.uri));
+      }
+    }
+    Collections.reverse(out); // oldest first
+    return out;
   }
 
   /** True once the user canceled this capture item: its capture should stop without saving. */
@@ -607,6 +740,15 @@ public final class TaskManager {
               if (job != null && job.state != DownloadJobStore.State.COMPLETED) jobs.action(i.job, "CANCEL", null);
               store.link(i.id, 0);
               store.item(i.id, WAITING, "", 0, 0, -1);
+              try {
+                // A retried capture gets its full number of attempts again.
+                JSONObject secret = store.secret(i.id);
+                if (secret.has("incomplete")) {
+                  secret.remove("incomplete");
+                  store.secret(i.id, secret);
+                }
+              } catch (Exception ignored) {
+              }
             } else continue;
             any = true;
           }
@@ -1014,9 +1156,10 @@ public final class TaskManager {
       if (t.kind == TaskStore.Kind.BATCH)
         for (TaskStore.Item i : store.items(t.id)) {
           if (CHECKING.equals(i.state)) store.item(i.id, WAITING, "", 0, -1, -2);
-          // A capture keeps its data in memory and in the app's cache: it cannot outlive the app.
+          // A capture cannot continue where it stopped (its data was in the app's cache): the page
+          // goes back to the queue and is saved again from the start.
           if (i.job <= 0 && DOWNLOADING.equals(i.state) && t.settings.optBoolean("capture"))
-            store.item(i.id, I_FAILED, "CAPTURE_INTERRUPTED", -1, -1, -2);
+            store.item(i.id, WAITING, "", 0, 0, -1);
         }
     }
   }

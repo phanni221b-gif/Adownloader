@@ -413,4 +413,9 @@ public final class BrowserToolsController implements AutoCloseable {
     if (dialog != null) dialog.dismiss();
     dialog = null;
   }
+
+  /** Adds the visible page to the play-while-saving queue (the media list's button). */
+  public void enqueueCapture() {
+    capture.enqueue();
+  }
 }

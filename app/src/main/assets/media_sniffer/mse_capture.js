@@ -12,6 +12,9 @@
  const addSB=MS.addSourceBuffer,append=SB.appendBuffer;
  if(typeof addSB!=='function'||typeof append!=='function')return;
  const info=new WeakMap(),known=[];let nextId=1,sink=null,seq=0,encrypted=false;
+ // Media the player appended before a capture started (it will not append it again): the most
+ // recent EARLY_LIMIT bytes, about what a player keeps buffered ahead, handed over on start.
+ const early=[];let earlyBytes=0;const EARLY_LIMIT=41943040;
  const INIT_LIMIT=4194304,PART=49152;
  const meta=sb=>{let m=info.get(sb);if(!m){m={id:nextId++,mime:'',init:null};info.set(sb,m);if(known.length<16)known.push(m);}return m;};
  const type=(b,o)=>String.fromCharCode(b[o+4],b[o+5],b[o+6],b[o+7]);
@@ -38,6 +41,10 @@
   const m=meta(sb),bytes=copy(data),init=isInit(bytes)||(!m.init&&m.mime.indexOf('mp2t')<0&&bytes.length<=INIT_LIMIT&&m.seen===undefined);
   m.seen=true;
   if(init&&bytes.length<=INIT_LIMIT)m.init=bytes;
+  if(!sink){
+   if(!init){early.push({m,bytes});earlyBytes+=bytes.length;while(earlyBytes>EARLY_LIMIT&&early.length){earlyBytes-=early.shift().bytes.length;}}
+   return;
+  }
   emit(m,bytes,init);
  }
  exportFunction(function(mime){const sb=addSB.call(this,mime);try{meta(sb).mime=String(mime).slice(0,120);}catch(_){}return sb;},MS,{defineAs:'addSourceBuffer'});
@@ -64,6 +71,8 @@
    sink=send;seq=0;
    if(encrypted)send({kind:'mse-encrypted'});
    for(const m of known)if(m.init)emit(m,m.init,true);
+   for(const e of early.splice(0))emit(e.m,e.bytes,false);
+   earlyBytes=0;
    try{for(const v of document.querySelectorAll('video,audio')){
     v.removeEventListener('ended',ended);v.addEventListener('ended',ended);
     const rate=Number(options&&options.rate);if(rate>1&&rate<=4)v.playbackRate=rate;

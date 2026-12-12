@@ -84,7 +84,7 @@ public class CaptureQueueIntegrationTest {
     waitFor("progress", () -> item(id).percent == 42 && item(id).bytes == 1_234_567);
 
     String uri = MergeFixtures.file("noise.mp4").toString();
-    tasks.captureDone(id, uri, 2_000_000, "");
+    tasks.captureDone(id, uri, 2_000_000, "", null);
     waitFor("saved", () -> TaskManager.DONE.equals(item(id).state));
     assertEquals(uri, item(id).uri);
     assertEquals(0, item(id).job);
@@ -104,7 +104,7 @@ public class CaptureQueueIntegrationTest {
     tasks.cancel(task);
     waitFor("canceled", () -> tasks.captureCanceled(id));
     assertEquals(TaskManager.I_CANCELED, item(id).state);
-    tasks.captureDone(id, MergeFixtures.file("noise.mp4").toString(), 1, "");
+    tasks.captureDone(id, MergeFixtures.file("noise.mp4").toString(), 1, "", null);
     SystemClock.sleep(500);
     assertEquals("a canceled capture is not marked saved", TaskManager.I_CANCELED, item(id).state);
   }

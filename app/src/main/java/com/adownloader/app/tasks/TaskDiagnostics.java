@@ -138,6 +138,26 @@ public final class TaskDiagnostics {
         .put("generatedAt", System.currentTimeMillis())
         .put("task", task.kind == TaskStore.Kind.BATCH ? batch(task, tasks.store.items(id)) : task.report);
     if (task.kind == TaskStore.Kind.MERGE) out.put("items", task.report.optInt("totalItems"));
+    if (task.settings.optBoolean("capture")) {
+      // Play-while-saving: each page's capture report (formats, sizes, timings; no addresses).
+      JSONArray captures = new JSONArray();
+      for (TaskStore.Item i : tasks.store.items(id)) {
+        JSONObject report;
+        try {
+          report = tasks.store.secret(i.id).optJSONObject("captureReport");
+        } catch (Exception unreadable) {
+          report = null;
+        }
+        captures.put(
+            new JSONObject()
+                .put("number", i.number)
+                .put("state", i.state)
+                .put("error", i.error)
+                .put("bytes", i.bytes)
+                .put("report", report == null ? JSONObject.NULL : report));
+      }
+      out.put("captures", captures);
+    }
     JSONArray merges = new JSONArray();
     for (TaskStore.Task t : tasks.store.tasks()) if (t.parent == id) merges.put(t.report);
     if (merges.length() > 0) out.put("merges", merges);

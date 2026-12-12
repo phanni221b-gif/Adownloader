@@ -113,5 +113,29 @@ public class CaptureTrackTest {
     assertFalse(name.matches(".*[\\\\/:*?\"<>|].*"));
     assertTrue(name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 200);
     assertTrue(MseCapture.fileName("https://x.test/a").startsWith("재생 저장_"));
+    assertEquals("게시물 제목 01.mp4", MseCapture.fileName("  게시물 제목 01 "));
+    assertTrue(MseCapture.fileName("").startsWith("재생 저장_"));
   }
+
+  /** tkhd version 0 body with the given picture size (16.16 fixed point). */
+  private static byte[] tkhd(int width, int height) throws IOException {
+    byte[] body = new byte[84];
+    int w = width << 16, h = height << 16;
+    for (int i = 0; i < 4; i++) {
+      body[76 + i] = (byte) (w >>> (24 - 8 * i));
+      body[80 + i] = (byte) (h >>> (24 - 8 * i));
+    }
+    return box("tkhd", body);
+  }
+
+  @Test
+  public void initSegmentGivesTheVideoHeight() throws IOException {
+    byte[] init =
+        concat(
+            box("ftyp", "isom".getBytes("ISO-8859-1")),
+            box("moov", box("mvhd", new byte[100]), box("trak", tkhd(0, 0)), box("trak", tkhd(1280, 720))));
+    assertEquals(720, Fmp4.height(init));
+    assertEquals(0, Fmp4.height(box("ftyp", new byte[4])));
+  }
+
 }

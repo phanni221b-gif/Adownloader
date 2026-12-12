@@ -23,13 +23,21 @@ import org.json.JSONObject;
 public final class MseCapture {
   public record Stats(
       long bytes, int appends, double position, double duration, int sources, boolean ended,
-      boolean encrypted, boolean hooked) {}
+      boolean encrypted, boolean hooked, int height) {}
 
   public record Saved(Uri uri, String name, long bytes, boolean raw) {}
 
   public static final class CaptureException extends Exception {
+    /** NO_DATA, or INCOMPLETE when part of the video is missing from what the player received. */
+    public final String code;
+
     CaptureException(String message) {
+      this(message, "NO_DATA");
+    }
+
+    CaptureException(String message, String code) {
       super(message);
+      this.code = code;
     }
   }
 
@@ -55,8 +63,27 @@ public final class MseCapture {
     return active;
   }
 
+  /** Longest video length (s) the frames of a page reported on an mse-probe, per session. */
+  private static final Map<Object, Double> probes = Collections.synchronizedMap(new WeakHashMap<>());
+
+  /** Forgets earlier answers for this session (before asking its new page). */
+  public static void clearProbe(Object session) {
+    probes.remove(session);
+  }
+
+  /** The page's video length in seconds as its player knows it, or -1. */
+  public static double probed(Object session) {
+    Double d = probes.get(session);
+    return d == null ? -1 : d;
+  }
+
   /** Called by the extension bridge for every mse-* message of a content port. */
   public static void receive(Object session, JSONObject message) {
+    if ("mse-probe-result".equals(message.optString("kind"))) {
+      double d = message.optDouble("duration", -1);
+      if (d > 0 && Double.isFinite(d)) probes.merge(session, d, Math::max);
+      return;
+    }
     MseCapture capture;
     synchronized (MseCapture.class) {
       capture = active;
@@ -83,6 +110,8 @@ public final class MseCapture {
   private volatile long bytes;
   private volatile int appends, sources;
   private volatile double position = -1, duration = -1;
+  /** Picture height of the video the player is fed (from its init segment), 0 until known. */
+  private volatile int height;
   private volatile IOException failure;
 
   private MseCapture(Context context, Object session, String title, boolean queued) throws IOException {
@@ -97,7 +126,7 @@ public final class MseCapture {
   }
 
   public Stats stats() {
-    return new Stats(bytes, appends, position, duration, sources, ended, encrypted, hooked);
+    return new Stats(bytes, appends, position, duration, sources, ended, encrypted, hooked, height);
   }
 
   private void accept(JSONObject m) {
@@ -145,6 +174,7 @@ public final class MseCapture {
         tracks.put(sb, track);
       }
       track.add(all.toByteArray(), m.optBoolean("init"), m.optInt("seq"));
+      if (track.height > height) height = track.height;
       appends++;
       bytes += all.size();
     } catch (IOException e) {
@@ -166,9 +196,17 @@ public final class MseCapture {
 
   /**
    * Waits for queued appends, then builds and publishes the file. Runs off the main thread. Every
-   * outcome also leaves a capture report in Download/ADownloader/Diagnostics (no URLs, no data).
+   * outcome keeps a capture report ({@link #report()}; no URLs, no data).
    */
   public Saved finish(TransferControl control) throws Exception {
+    return finish(control, false);
+  }
+
+  /**
+   * As above; with {@code requireComplete} nothing is saved unless the received fragments cover
+   * the whole video without a hole (the save queue then tries the page again).
+   */
+  public Saved finish(TransferControl control, boolean requireComplete) throws Exception {
     stopped = true;
     io.submit(() -> {}).get(5, TimeUnit.MINUTES);
     io.shutdown();
@@ -195,6 +233,10 @@ public final class MseCapture {
         trackReports.put(r);
       }
       report.put("tracks", trackReports);
+      String missing = files.isEmpty() ? null : missing(ordered);
+      report.put("coverage", missing == null ? "COMPLETE" : missing);
+      if (missing != null && requireComplete)
+        throw new CaptureException("영상 일부 구간을 받지 못했습니다 (" + missing + ").", "INCOMPLETE");
       if (files.isEmpty())
         throw new CaptureException(
             hooked
@@ -226,7 +268,7 @@ public final class MseCapture {
       }
       throw e;
     } finally {
-      writeReport(report);
+      keepReport(report);
       deleteTree(dir);
       synchronized (MseCapture.class) {
         if (active == this) active = null;
@@ -234,32 +276,53 @@ public final class MseCapture {
     }
   }
 
+  /**
+   * Whether every built track covers the video: no hole between its fragments and, with a known
+   * length, a span from the first to the end of the last fragment as long as the video. Null when
+   * complete (or not checkable: no fragment times), else what is missing.
+   */
+  String missing(List<Track> built) {
+    for (Track t : built) {
+      if (t.coveredSeconds < 0) continue;
+      if (t.holeSeconds > 0) return String.format(Locale.ROOT, "HOLE_%.1fs", t.holeSeconds);
+      double tolerance = Math.max(3.0, 2 * t.stepSeconds);
+      if (duration > 0 && t.coveredSeconds < duration - tolerance)
+        return String.format(Locale.ROOT, "SHORT_%.1fs_OF_%.1fs", t.coveredSeconds, duration);
+    }
+    return null;
+  }
+
   private static String safe(String message) {
     return String.valueOf(message).replaceAll("[a-z][a-z0-9+.-]*://\\S+", "<url>").replaceAll("/[^\\s]+", "<path>");
   }
 
-  private void writeReport(JSONObject report) {
+  /** Device facts added to the report (no addresses, no data). */
+  private void keepReport(JSONObject report) {
     try {
       report.put("app", com.adownloader.app.BuildConfig.VERSION_NAME).put("android", android.os.Build.VERSION.SDK_INT)
           .put("model", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
-      String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-      File file = new File(context.getCacheDir(), "Adownloader-Capture-" + stamp + ".json");
-      try (Writer w = new OutputStreamWriter(new FileOutputStream(file), java.nio.charset.StandardCharsets.UTF_8)) {
-        w.write(report.toString(2));
-      }
-      lastReport = com.adownloader.app.ui.DiagnosticDownloads.save(context, file).name();
-      //noinspection ResultOfMethodCallIgnored
-      file.delete();
     } catch (Exception ignored) {
-      lastReport = null;
     }
+    lastReport = report;
   }
 
-  private volatile String lastReport;
+  private volatile JSONObject lastReport;
 
-  /** File name of the capture report saved in Download/ADownloader/Diagnostics, or null. */
-  public String reportName() {
-    return lastReport;
+  /**
+   * The capture's diagnostic report (kept with its downloads-tab entry and saved only when the user
+   * asks for the diagnostic file): the build report once finished, else the counters so far.
+   */
+  public JSONObject report() {
+    JSONObject done = lastReport;
+    if (done != null) return done;
+    JSONObject o = new JSONObject();
+    try {
+      o.put("kind", "mse-capture").put("hooked", hooked).put("sources", sources).put("appends", appends)
+          .put("bytes", bytes).put("ended", ended).put("encrypted", encrypted).put("position", position)
+          .put("duration", duration).put("queued", queued).put("result", "NOT_FINISHED");
+    } catch (Exception ignored) {
+    }
+    return o;
   }
 
   /** Drops everything without saving. */
@@ -308,21 +371,26 @@ public final class MseCapture {
     return new Saved(uri, name, source.length(), raw);
   }
 
-  static String fileName(String title) {
+  /**
+   * The saved file's name: the post title as it is (Android adds " (1)" when the name is taken), so
+   * copies of one post line up. Without a usable title, a dated generic name.
+   */
+  public static String fileName(String title) {
     String base =
-        title.contains("://")
+        title == null || title.contains("://")
             ? ""
             : title.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").replaceAll("\\s+", " ").trim();
-    if (base.isEmpty()) base = "재생 저장";
+    base = base.replaceAll("^[.\\s]+|[.\\s]+$", "");
     byte[] utf8 = base.getBytes(java.nio.charset.StandardCharsets.UTF_8);
     if (utf8.length > 150) {
       int end = 150;
       while (end > 0 && (utf8[end] & 0xC0) == 0x80) end--;
       base = new String(utf8, 0, end, java.nio.charset.StandardCharsets.UTF_8).trim();
     }
+    if (!base.isEmpty()) return base + ".mp4";
     String stamp =
         new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.ROOT).format(new Date());
-    return base + "_" + stamp + ".mp4";
+    return "재생 저장_" + stamp + ".mp4";
   }
 
   static void deleteTree(File f) {
@@ -341,7 +409,7 @@ public final class MseCapture {
     final boolean mp4, video;
     final List<byte[]> inits = new ArrayList<>();
     final List<Entry> entries = new ArrayList<>();
-    int generation = -1;
+    int generation = -1, height;
     long written;
 
     Track(File file, String mime) {
@@ -362,6 +430,7 @@ public final class MseCapture {
         if (found < 0) {
           inits.add(head);
           found = inits.size() - 1;
+          if (mp4) height = Math.max(height, Fmp4.height(head));
         }
         generation = found;
         if (moof <= 0) return;
@@ -382,6 +451,9 @@ public final class MseCapture {
 
     String mime = "";
     int lastChosen;
+    /** From the last build: seconds from the first fragment to the end of the last, the largest
+     * hole between fragments, and the usual fragment length; -1 / 0 when not measurable. */
+    double coveredSeconds = -1, holeSeconds, stepSeconds;
 
     JSONObject report() throws org.json.JSONException {
       long first = Long.MAX_VALUE, last = Long.MIN_VALUE;
@@ -403,7 +475,29 @@ public final class MseCapture {
           .put("timedFragments", timed)
           .put("tfdtFirst", timed == 0 ? -1 : first)
           .put("tfdtLast", timed == 0 ? -1 : last)
-          .put("chosenFragments", lastChosen);
+          .put("chosenFragments", lastChosen)
+          .put("coveredSeconds", coveredSeconds)
+          .put("holeSeconds", holeSeconds)
+          .put("stepSeconds", stepSeconds);
+    }
+
+    /** Coverage of the chosen fragments (ordered by time), in seconds. */
+    void measure(List<Entry> chosen, long timescale) {
+      coveredSeconds = -1;
+      holeSeconds = 0;
+      stepSeconds = 0;
+      if (timescale <= 0 || chosen.size() < 2) return;
+      long[] steps = new long[chosen.size() - 1];
+      for (int i = 1; i < chosen.size(); i++) steps[i - 1] = chosen.get(i).tfdt - chosen.get(i - 1).tfdt;
+      long[] sorted = steps.clone();
+      Arrays.sort(sorted);
+      long step = sorted[sorted.length / 2];
+      if (step <= 0) return;
+      stepSeconds = step / (double) timescale;
+      for (long d : steps)
+        if (d > step * 1.8 && (d - step) / (double) timescale > 1.0)
+          holeSeconds = Math.max(holeSeconds, (d - step) / (double) timescale);
+      coveredSeconds = (chosen.get(chosen.size() - 1).tfdt + step - chosen.get(0).tfdt) / (double) timescale;
     }
 
     /** Init + fragments of the generation with the most data, ordered and de-duplicated. */
@@ -422,6 +516,7 @@ public final class MseCapture {
         chosen = new ArrayList<>(byTime.values());
       }
       lastChosen = chosen.size();
+      measure(timed ? chosen : List.of(), mp4 ? Fmp4.timescale(inits.get(best)) : 0);
       File out = new File(file.getPath() + ".track" + (mp4 ? ".mp4" : ".ts"));
       try (RandomAccessFile in = new RandomAccessFile(file, "r");
           FileOutputStream os = new FileOutputStream(out)) {

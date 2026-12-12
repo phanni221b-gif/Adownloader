@@ -280,6 +280,11 @@ public final class MediaDetector {
     if (listener != null) listener.onCandidateAdded(next, groups.size());
   }
 
+  /** The title the page reported for itself (post title), or null. */
+  public synchronized String titleOf(String page) {
+    return page == null ? null : pageTitles.get(pageKey(page));
+  }
+
   public synchronized void pageTitle(String page, String title) {
     if (page != null && title != null && !title.isBlank()) {
       pageTitles.put(pageKey(page), title.substring(0, Math.min(300, title.length())));
