@@ -21,14 +21,19 @@ final class CaptureRows {
       List<TaskStore.Item> items = store.items(t.id);
       if (items.size() != 1) continue;
       it.remove();
+      JSONObject row;
       try {
-        JSONObject row = row(t, items.get(0));
+        row = row(t, items.get(0));
+      } catch (Exception unreadable) {
+        continue; // JSON put only fails on NaN numbers; never expected
+      }
+      try {
         int height = store.secret(items.get(0).id).optInt("height");
         if (height > 0) row.put("height", height);
-        rows.add(row);
-      } catch (Exception ignored) {
-        // Not shown rather than shown wrong.
+      } catch (Exception noSecret) {
+        // Shown without its picture height rather than not at all.
       }
+      rows.add(row);
     }
     return rows;
   }
