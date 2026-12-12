@@ -74,6 +74,7 @@ public final class RecordsController {
               menu.getMenu().add(0, 1, 1, "완료 기록 지우기");
               menu.getMenu().add(0, 2, 2, "실패·취소 기록 정리");
               menu.getMenu().add(0, 3, 3, "최근 실패 보고서 다운로드");
+              menu.getMenu().add(0, 5, 4, "재생 저장 파일 이름 정리");
               menu.setOnMenuItemClickListener(
                   item -> {
                     if (item.getItemId() == 3) {
@@ -82,6 +83,10 @@ public final class RecordsController {
                     }
                     if (item.getItemId() == 4) {
                       BatchSheet.askPages(activity, this::toast);
+                      return true;
+                    }
+                    if (item.getItemId() == 5) {
+                      retitleCaptures();
                       return true;
                     }
                     boolean failures = item.getItemId() != 1;
@@ -94,7 +99,15 @@ public final class RecordsController {
                                         || row.optString("jobState").equals("NEEDS_REFRESH"))
                             .count();
                     com.adownloader.app.tasks.TaskManager tasks = com.adownloader.app.tasks.TaskManager.get(activity);
-                    int taskCount = tasks.clearable(failures).size();
+                    // One-page play-while-saving entries are rows above (already counted there).
+                    int taskCount =
+                        (int)
+                            tasks.clearable(failures).stream()
+                                .filter(
+                                    t ->
+                                        all.stream()
+                                            .noneMatch(row -> row.optLong("captureTask") == t.id))
+                                .count();
                     if (failures && count == 0 && taskCount == 0) {
                       Toast.makeText(activity, "정리할 실패·취소 기록이 없습니다.", Toast.LENGTH_SHORT).show();
                       return true;
@@ -207,7 +220,13 @@ public final class RecordsController {
           Set<Long> members = tasks.store.memberJobs();
           rows.removeIf(row -> members.contains(row.optLong("job")));
           List<com.adownloader.app.tasks.TaskStore.Task> taskRows = tasks.store.tasks();
-          for (JSONObject row : rows) if (DownloadHistory.done(row)) enrich(row, force);
+          // One-page play-while-saving entries are listed exactly like downloads.
+          rows.addAll(CaptureRows.take(tasks.store, taskRows));
+          CaptureRows.sort(rows);
+          for (JSONObject row : rows) {
+            if (DownloadHistory.done(row)) enrich(row, force);
+            else planFacts(row);
+          }
           List<JSONObject> videos = loadOwnedVideos(rows);
           main.post(
               () -> {
@@ -282,6 +301,79 @@ public final class RecordsController {
     List<JSONObject> result = new ArrayList<>(videos.values());
     result.sort((a, b) -> Long.compare(b.optLong("time"), a.optLong("time")));
     return result;
+  }
+
+  /**
+   * Names the saved play-while-saving files after their posts: each listed page is opened hidden
+   * only to read its title (nothing is downloaded again), then the file is renamed.
+   */
+  private void retitleCaptures() {
+    var tasks = com.adownloader.app.tasks.TaskManager.get(activity);
+    tasks.execute(
+        () -> {
+          List<com.adownloader.app.tasks.TaskManager.Retitle> targets = tasks.retitleTargets();
+          main.post(
+              () -> {
+                if (disposed) return;
+                if (targets.isEmpty()) {
+                  toast("이름을 정리할 재생 저장 파일 기록이 없습니다.");
+                  return;
+                }
+                UiSheets.action(
+                    activity,
+                    R.drawable.ic_download,
+                    "재생 저장 파일 이름 정리",
+                    "기록에 남은 재생 저장 파일 "
+                        + targets.size()
+                        + "개의 이름을 게시물 제목으로 바꿉니다.\n각 페이지를 보이지 않게 하나씩 열어 제목만 읽고, 영상은 다시 받지 않습니다. "
+                        + "같은 게시물에서 받은 파일은 이름 뒤에 (2), (3)이 붙습니다.\n"
+                        + "영상 길이가 페이지보다 짧거나 중간이 빈 파일은 대기열에서 다시 받고, 원래 파일은 새 파일이 빈틈없이 저장된 뒤에 지웁니다.",
+                    "취소",
+                    "이름 정리 시작",
+                    () -> {
+                      com.adownloader.app.batch.PageResolver resolver =
+                          com.adownloader.app.batch.PageResolver.current();
+                      if (resolver == null || !resolver.retitle(targets, this::toast))
+                        toast("지금은 시작할 수 없습니다. 진행 중인 이름 정리가 끝난 뒤 다시 시도해 주세요.");
+                      else toast("이름 정리를 시작했습니다. 진행은 알림에서 볼 수 있습니다.");
+                    },
+                    null,
+                    null);
+              });
+        });
+  }
+
+  /** Per job: picture height and length (ms) from its download plan, once known. */
+  private final Map<Long, long[]> planFacts = new ConcurrentHashMap<>();
+
+  /** Quality and length of a download still running, from the plan it chose (HLS / DASH). */
+  private void planFacts(JSONObject row) {
+    long job = row.optLong("job");
+    if (job <= 0 || row.optBoolean("capture")) return;
+    long[] facts = planFacts.get(job);
+    if (facts == null) {
+      try {
+        List<com.adownloader.app.download.ManifestParser.Track> plan =
+            new com.adownloader.app.jobs.JobJournal(com.adownloader.app.jobs.DownloadJobs.get(activity).store, job)
+                .loadPlan();
+        if (plan == null) return; // not chosen yet: asked again on the next refresh
+        long height = 0;
+        double seconds = 0;
+        for (var track : plan) {
+          if (!track.audio) height = Math.max(height, track.height);
+          seconds = Math.max(seconds, track.duration);
+        }
+        facts = new long[] {height, Math.round(seconds * 1000)};
+        planFacts.put(job, facts);
+      } catch (Exception unreadable) {
+        return;
+      }
+    }
+    try {
+      if (facts[0] > 0) row.put("height", facts[0]);
+      if (facts[1] > 0) row.put("duration", facts[1]);
+    } catch (Exception ignored) {
+    }
   }
 
   private void enrich(JSONObject row, boolean force) {
@@ -459,6 +551,7 @@ public final class RecordsController {
   private String facts(JSONObject row) {
     List<String> values = new ArrayList<>();
     if (row.optLong("height") > 0) values.add(row.optLong("height") + "p");
+    if (row.optLong("duration") > 0) values.add(DownloadHistory.duration(row.optLong("duration")));
     if (row.optLong("bytes") > 0) values.add(DownloadHistory.size(activity, row.optLong("bytes")));
     values.add(date(row));
     return android.text.TextUtils.join(" · ", values);
@@ -491,8 +584,9 @@ public final class RecordsController {
                 : row.optString("mime").contains("webm") ? "WEBM" : "동영상";
       else if (type.equals("AUDIO")) type = "오디오";
       else if (type.equals("RELAY_HLS")) type = "세션 HLS";
+      boolean capture = row.optBoolean("capture");
       String state =
-          "일반 · "
+          (capture ? "재생 저장 · " : "일반 · ")
               + row.optString("state")
               + (row.has("queue") ? " · " + row.optInt("queue") + "번째" : "");
       holder.subtitle.setText(
@@ -521,7 +615,9 @@ public final class RecordsController {
           openSource || (done && row.optBoolean("available")) ? View.VISIBLE : View.GONE);
       holder.open.setOnClickListener(
           v -> {
-            if (openSource)
+            if (openSource && capture)
+              ((com.adownloader.app.MainActivity) activity).openCapturePage(row.optLong("captureItem"));
+            else if (openSource)
               ((com.adownloader.app.MainActivity) activity).openJobPage(row.optLong("job"));
             else MediaOpener.open(activity, row.optString("uri"), row.optString("mime"));
           });
@@ -533,6 +629,10 @@ public final class RecordsController {
   }
 
   private void bindActions(DownloadHolder holder, JSONObject row) {
+    if (row.optBoolean("capture")) {
+      bindCaptureActions(holder, row);
+      return;
+    }
     String state = row.optString("jobState"), action = null, label = null;
     holder.diagnostic.setVisibility(
         state.equals("FAILED") || state.equals("NEEDS_REFRESH") ? View.VISIBLE : View.GONE);
@@ -596,6 +696,37 @@ public final class RecordsController {
     if (!state.equals("COMPLETED")) holder.detail.setText(detail(row, state, id));
   }
 
+  /** The same buttons as a download row, acting on the play-while-saving entry. */
+  private void bindCaptureActions(DownloadHolder holder, JSONObject row) {
+    String state = row.optString("jobState");
+    long task = row.optLong("captureTask");
+    var tasks = com.adownloader.app.tasks.TaskManager.get(activity);
+    boolean failed = state.equals("FAILED"), canceled = state.equals("CANCELED");
+    holder.diagnostic.setVisibility(failed ? View.VISIBLE : View.GONE);
+    holder.diagnostic.setOnClickListener(v -> com.adownloader.app.tasks.TaskDiagnostics.download(activity, task));
+    // A page refused as protected (DRM) is not retried, as with downloads.
+    boolean retry = failed && !row.optString("error").equals("DRM");
+    holder.primary.setVisibility(retry ? View.VISIBLE : View.GONE);
+    if (retry) {
+      holder.primary.setText("재시도");
+      holder.primary.setOnClickListener(v -> tasks.retry(task, null));
+    }
+    holder.secondary.setVisibility(state.equals("COMPLETED") || canceled || failed ? View.GONE : View.VISIBLE);
+    holder.secondary.setOnClickListener(
+        v ->
+            UiSheets.action(
+                activity,
+                R.drawable.ic_block,
+                "다운로드 취소",
+                "받던 데이터를 정리합니다.",
+                "계속 받기",
+                "취소",
+                () -> tasks.cancel(task),
+                null,
+                null));
+    if (!state.equals("COMPLETED")) holder.detail.setText(detail(row, state, row.optLong("job")));
+  }
+
   private final TransferRate rates = new TransferRate();
 
   /**
@@ -607,13 +738,15 @@ public final class RecordsController {
         state.equals("PREPARING") || state.equals("DOWNLOADING") || state.equals("FINALIZING");
     long bytes = row.optLong("bytes"), total = row.optLong("total", -1);
     String stage =
-        state.equals("FAILED") || state.equals("NEEDS_REFRESH") || state.equals("PAUSED")
+        row.optBoolean("capture") && state.equals("FAILED")
+            ? TaskText.error(row.optString("error"))
+            : state.equals("FAILED") || state.equals("NEEDS_REFRESH") || state.equals("PAUSED")
             ? com.adownloader.app.jobs.JobNotifications.message(
                 row.optString("error"),
                 com.adownloader.app.jobs.DownloadJobStore.State.valueOf(state))
             : row.optString("phase");
     List<String> numbers = new ArrayList<>();
-    if (running && row.has("percent") && (total > 0 || row.optInt("segments") > 0))
+    if (running && row.has("percent") && (total > 0 || row.optInt("segments") > 0 || row.optBoolean("capture")))
       numbers.add(row.optInt("percent") + "%");
     if (bytes > 0)
       numbers.add(
@@ -630,6 +763,11 @@ public final class RecordsController {
         if (!eta.isEmpty()) numbers.add(eta);
       }
     } else rates.forget(id);
+    // What is being saved: quality and length, when already known.
+    List<String> media = new ArrayList<>();
+    if (row.optLong("height") > 0) media.add(row.optLong("height") + "p");
+    if (row.optLong("duration") > 0) media.add(DownloadHistory.duration(row.optLong("duration")));
+    if (!media.isEmpty() && !state.equals("COMPLETED")) numbers.addAll(0, media);
     String figures = android.text.TextUtils.join(" · ", numbers);
     if (stage.isEmpty()) stage = row.optString("state");
     return figures.isEmpty() ? stage : stage + "\n" + figures;

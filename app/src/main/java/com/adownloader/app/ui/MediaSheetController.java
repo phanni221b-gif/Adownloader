@@ -21,6 +21,9 @@ public final class MediaSheetController {
     /** Several videos of this page as one batch (entries in the list's order). */
     default void batch(List<MediaCandidate> candidates, List<String> labels) {}
 
+    /** This page goes to the play-while-saving queue (saved by its own player, not downloaded). */
+    default void capture() {}
+
     /** True while the multi-page collection panel is open: entries offer "모음에 추가". */
     default boolean collecting() {
       return false;
@@ -251,6 +254,14 @@ public final class MediaSheetController {
     row.addView(button(R.id.media_reload, "새로고침", "페이지 새로고침", v -> reload(), dp), weight(dp));
     // Single download stays on each entry; this takes several entries as one batch.
     row.addView(button(R.id.media_batch, "일괄 다운로드", "일괄 다운로드", v -> batch(), dp), weight(dp));
+    // The other way to save: the page's own player loads it and the app keeps what it receives.
+    row.addView(
+        button(R.id.media_capture, "재생하며 저장", "재생하며 저장 (저장 대기열에 추가)", v -> capture(), dp), weight(dp));
+  }
+
+  private void capture() {
+    if (dialog != null) dialog.dismiss();
+    downloader.capture();
   }
 
   /** The downloadable entries of the list, in its order, as a batch. */

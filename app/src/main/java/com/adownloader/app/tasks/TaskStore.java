@@ -262,6 +262,22 @@ public final class TaskStore extends SQLiteOpenHelper {
     changed();
   }
 
+  /** Renames a task (when {@code task} > 0) and an item (when {@code item} > 0) (e.g. once a page's own title is known). */
+  public synchronized void rename(long task, long item, String title) {
+    if (title == null || title.isBlank()) return;
+    if (task > 0) {
+      ContentValues v = new ContentValues();
+      v.put("title", title);
+      getWritableDatabase().update("tasks", v, "id=?", new String[] {"" + task});
+    }
+    if (item > 0) {
+      ContentValues i = new ContentValues();
+      i.put("label", title);
+      getWritableDatabase().update("items", i, "id=?", new String[] {"" + item});
+    }
+    changed();
+  }
+
   public synchronized void report(long id, JSONObject report) {
     ContentValues v = new ContentValues();
     v.put("report", report.toString());
@@ -302,6 +318,13 @@ public final class TaskStore extends SQLiteOpenHelper {
     if (durationMs >= 0) v.put("duration", durationMs);
     getWritableDatabase().update("items", v, "id=?", new String[] {"" + item});
     changed();
+  }
+
+  /** Length of the item's video in ms (known before the file exists, e.g. while capturing). */
+  public synchronized void duration(long item, long durationMs) {
+    ContentValues v = new ContentValues();
+    v.put("duration", durationMs);
+    getWritableDatabase().update("items", v, "id=?", new String[] {"" + item});
   }
 
   public synchronized void mediaKey(long item, String key) {
