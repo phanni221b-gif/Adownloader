@@ -150,6 +150,8 @@ public final class RecordsController {
     downloads.setAdapter(new ConcatAdapter(taskCards, downloadAdapter));
     library.setAdapter(libraryAdapter);
     bindLibraryActions();
+    // A file-name run started earlier (before the tab was rebuilt) keeps showing its progress.
+    main.postDelayed(this::watchRetitle, 500);
     downloads.setItemAnimator(null);
     library.setItemAnimator(null);
     ((ChipGroup) activity.findViewById(R.id.download_filters))
@@ -333,14 +335,45 @@ public final class RecordsController {
                     () -> {
                       com.adownloader.app.batch.PageResolver resolver =
                           com.adownloader.app.batch.PageResolver.current();
-                      if (resolver == null || !resolver.retitle(targets, this::toast))
+                      if (resolver == null || !resolver.retitle(targets, this::retitleFinished))
                         toast("지금은 시작할 수 없습니다. 진행 중인 이름 정리가 끝난 뒤 다시 시도해 주세요.");
-                      else toast("이름 정리를 시작했습니다. 진행은 알림에서 볼 수 있습니다.");
+                      else {
+                        toast("이름 정리를 시작했습니다. 진행 상황은 다운로드 탭 위쪽에 표시됩니다.");
+                        watchRetitle();
+                      }
                     },
                     null,
                     null);
               });
         });
+  }
+
+  private String shownRetitle;
+
+  /** Shows the file-name run's progress in the downloads summary line until it ends. */
+  private void watchRetitle() {
+    if (disposed) return;
+    com.adownloader.app.batch.PageResolver resolver = com.adownloader.app.batch.PageResolver.current();
+    String status = resolver == null ? null : resolver.retitleStatus();
+    TextView summary = activity.findViewById(R.id.download_summary);
+    if (status != null) {
+      if (!status.equals(shownRetitle)) summary.setText(status);
+      shownRetitle = status;
+      main.postDelayed(this::watchRetitle, 1_000);
+    } else if (shownRetitle != null) {
+      shownRetitle = null;
+      refresh(false);
+    }
+  }
+
+  /** The run's summary stays on screen until it is read. */
+  private void retitleFinished(String text) {
+    if (disposed) {
+      return;
+    }
+    shownRetitle = null;
+    refresh(false);
+    UiSheets.action(activity, R.drawable.ic_download, "이름 정리 끝", text.replaceFirst("^이름 정리 끝: ", ""), "닫기", null, null, null, null);
   }
 
   /** Per job: picture height and length (ms) from its download plan, once known. */
@@ -483,7 +516,9 @@ public final class RecordsController {
         .setText(
             all.isEmpty() && allTasks.isEmpty()
                 ? "원본 그대로, 내 기기에"
-                : "진행 중 " + active + " · 완료 " + complete + " · 실패 " + failed);
+                : shownRetitle != null
+                    ? shownRetitle
+                    : "진행 중 " + active + " · 완료 " + complete + " · 실패 " + failed);
     ((TextView) activity.findViewById(R.id.library_summary))
         .setText(
             videos.isEmpty()
