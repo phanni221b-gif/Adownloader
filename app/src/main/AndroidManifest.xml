@@ -58,6 +58,10 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
         <service
+            android:name=".batch.CaptureService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
             android:name=".tasks.MergeService"
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaProcessing" />

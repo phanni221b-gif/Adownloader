@@ -39,6 +39,48 @@ final class Fmp4 {
     return u32(b, p);
   }
 
+  /** Timescale of the first track's media header (moov/trak/mdia/mdhd), or 0. */
+  static long timescale(byte[] b) {
+    int moov = find(b, 0, b.length, "moov");
+    if (moov < 0) return 0;
+    int moovEnd = (int) Math.min(b.length, moov + size(b, moov, b.length));
+    int trak = find(b, moov + header(b, moov), moovEnd, "trak");
+    if (trak < 0) return 0;
+    int trakEnd = (int) Math.min(moovEnd, trak + size(b, trak, moovEnd));
+    int mdia = find(b, trak + header(b, trak), trakEnd, "mdia");
+    if (mdia < 0) return 0;
+    int mdiaEnd = (int) Math.min(trakEnd, mdia + size(b, mdia, trakEnd));
+    int mdhd = find(b, mdia + header(b, mdia), mdiaEnd, "mdhd");
+    if (mdhd < 0) return 0;
+    int c = mdhd + header(b, mdhd);
+    int at = c + ((b[c] & 0xFF) == 1 ? 20 : 12);
+    return at + 4 <= mdiaEnd ? u32(b, at) : 0;
+  }
+
+  /** Largest track height (tkhd, 16.16) in an init segment's moov, or 0. */
+  static int height(byte[] b) {
+    int moov = find(b, 0, b.length, "moov");
+    if (moov < 0) return 0;
+    int moovEnd = (int) Math.min(b.length, moov + size(b, moov, b.length));
+    int best = 0;
+    int p = moov + header(b, moov);
+    while (p + 8 <= moovEnd) {
+      long s = size(b, p, moovEnd);
+      if (s < 8 || p + s > moovEnd) break;
+      if ("trak".equals(type(b, p))) {
+        int trakEnd = (int) (p + s);
+        int tkhd = find(b, p + header(b, p), trakEnd, "tkhd");
+        if (tkhd >= 0) {
+          int c = tkhd + header(b, tkhd);
+          int at = c + ((b[c] & 0xFF) == 1 ? 88 : 80);
+          if (at + 4 <= trakEnd) best = Math.max(best, (int) (u32(b, at) >>> 16));
+        }
+      }
+      p += (int) s;
+    }
+    return best;
+  }
+
   private static int find(byte[] b, int from, int to, String type) {
     int p = from;
     while (p + 8 <= to) {

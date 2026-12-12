@@ -82,8 +82,15 @@ public final class CaptureUi implements AutoCloseable {
         () -> begin(1, false));
   }
 
+  /** The post title the page reported (og:title / h1), else the tab's title. */
+  private String pageTitle(String url) {
+    com.adownloader.app.media.MediaDetector detector = browser.getDetector();
+    String title = detector == null ? null : detector.titleOf(url);
+    return title == null || title.isBlank() ? browser.getTitle() : title;
+  }
+
   /** Adds the visible page to the save queue (one page at a time, on a hidden page). */
-  private void enqueue() {
+  public void enqueue() {
     String url = browser.getUrl();
     if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
       message("이 페이지는 대기열에 추가할 수 없습니다.");
@@ -91,7 +98,7 @@ public final class CaptureUi implements AutoCloseable {
     }
     tasks()
         .createCapture(
-            browser.getTitle(),
+            pageTitle(url),
             url,
             true,
             id ->
@@ -113,7 +120,7 @@ public final class CaptureUi implements AutoCloseable {
       return;
     }
     try {
-      MseCapture.start(activity, browser.getSession(), browser.getTitle());
+      MseCapture.start(activity, browser.getSession(), pageTitle(browser.getUrl()));
       int frames =
           extension.capture(
               browser.getSession(),
@@ -138,7 +145,7 @@ public final class CaptureUi implements AutoCloseable {
     MseCapture started = MseCapture.active();
     tasks()
         .createCapture(
-            browser.getTitle(),
+            pageTitle(url),
             url == null ? "" : url,
             false,
             id -> {
@@ -179,7 +186,7 @@ public final class CaptureUi implements AutoCloseable {
       capture.discard();
       stopPage();
       dismissRunning();
-      if (entry > 0) tasks().captureFailed(entry, TaskManager.BLOCKED, "DRM");
+      if (entry > 0) tasks().captureFailed(entry, TaskManager.BLOCKED, "DRM", capture.report());
       item = -1;
       message("DRM으로 보호된 영상이라 저장할 수 없습니다.");
       return;
@@ -187,7 +194,9 @@ public final class CaptureUi implements AutoCloseable {
     if (entry > 0) {
       int percent =
           s.duration() > 0 && s.position() >= 0 ? (int) (s.position() * 100 / s.duration()) : 0;
-      tasks().captureProgress(entry, percent, s.bytes());
+      tasks()
+          .captureProgress(
+              entry, percent, s.bytes(), s.duration() > 0 ? (long) (s.duration() * 1000) : -1, s.height());
     }
     if (s.ended() && s.bytes() > 0) {
       finish();
@@ -232,7 +241,9 @@ public final class CaptureUi implements AutoCloseable {
           try {
             MseCapture.Saved saved = capture.finish(new TransferControl());
             if (entry > 0)
-              tasks().captureDone(entry, saved.uri().toString(), saved.bytes(), saved.raw() ? "CAPTURE_RAW_TRACK" : "");
+              tasks()
+                  .captureDone(
+                      entry, saved.uri().toString(), saved.bytes(), saved.raw() ? "CAPTURE_RAW_TRACK" : "", capture.report());
             result =
                 (saved.raw()
                         ? "합치기에 실패해 받은 영상 트랙을 그대로 저장했습니다: Movies/Adownloader/"
@@ -243,11 +254,13 @@ public final class CaptureUi implements AutoCloseable {
                     + ")";
           } catch (MseCapture.CaptureException e) {
             result = e.getMessage();
-            if (entry > 0) tasks().captureFailed(entry, TaskManager.NO_MEDIA, "CAPTURE_NO_DATA");
+            if (entry > 0) tasks().captureFailed(entry, TaskManager.NO_MEDIA, "CAPTURE_NO_DATA", capture.report());
           } catch (com.adownloader.app.download.DownloadError e) {
             boolean drm = e.category == com.adownloader.app.download.DownloadError.Category.DRM;
             if (entry > 0)
-              tasks().captureFailed(entry, drm ? TaskManager.BLOCKED : TaskManager.I_FAILED, drm ? "DRM" : "CAPTURE_BUILD_FAILED");
+              tasks()
+                  .captureFailed(
+                      entry, drm ? TaskManager.BLOCKED : TaskManager.I_FAILED, drm ? "DRM" : "CAPTURE_BUILD_FAILED", capture.report());
             result =
                 e.category == com.adownloader.app.download.DownloadError.Category.DRM
                     ? "DRM으로 보호된 영상이라 저장할 수 없습니다."
@@ -255,15 +268,15 @@ public final class CaptureUi implements AutoCloseable {
           } catch (Exception e) {
             String detail = String.valueOf(e.getMessage());
             if (entry > 0)
-              tasks().captureFailed(entry, TaskManager.I_FAILED, detail.contains("ENOSPC") ? "NO_SPACE" : "CAPTURE_BUILD_FAILED");
+              tasks()
+                  .captureFailed(
+                      entry, TaskManager.I_FAILED, detail.contains("ENOSPC") ? "NO_SPACE" : "CAPTURE_BUILD_FAILED", capture.report());
             result =
                 detail.contains("ENOSPC")
                     ? "저장 공간이 부족해 파일을 만들지 못했습니다."
                     : "파일을 만들지 못했습니다 (" + e.getClass().getSimpleName() + ").";
           }
-          String report = capture.reportName();
-          String text =
-              report == null ? result : result + "\n진단: Download/ADownloader/Diagnostics/" + report;
+          String text = result;
           handler.post(
               () -> {
                 finishing = false;

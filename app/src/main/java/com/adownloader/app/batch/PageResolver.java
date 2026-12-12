@@ -50,7 +50,19 @@ public final class PageResolver {
   /** Per batch: media addresses already chosen for one of its pages. */
   private final Map<Long, Set<String>> usedMedia = new HashMap<>();
 
+  private static PageResolver current_;
+
+  /** The resolver of the open browser screen, or null. */
+  public static PageResolver current() {
+    return current_;
+  }
+
   private MseCapture capture;
+  // Naming saved captures after their posts: pages opened one at a time, only to read the title.
+  private final ArrayDeque<TaskManager.Retitle> retitles = new ArrayDeque<>();
+  private TaskManager.Retitle retitling;
+  private int retitleTotal, retitleDone, retitleRenamed, retitleUntitled, retitleDuplicates, retitleRedo;
+  private java.util.function.Consumer<String> retitleResult;
   private long captureStartedAt, lastGrowth, lastBytes;
   private int startTries;
   private boolean resent;
@@ -61,6 +73,7 @@ public final class PageResolver {
     this.browser = browser;
     this.extension = extension;
     this.tasks = tasks;
+    current_ = this;
     tasks.setPageWorkListener(this::wake);
   }
 
@@ -77,7 +90,17 @@ public final class PageResolver {
         () -> {
           TaskManager.PageWork work = tasks.nextPage();
           if (work == null) {
-            main.post(this::idle);
+            main.post(
+                () -> {
+                  if (!retitles.isEmpty()) loadRetitle();
+                  else idle();
+                });
+            return;
+          }
+          if (!online()) {
+            // No connection: the page waits in the queue instead of failing; checked again later.
+            tasks.pageInterrupted(work.item);
+            main.post(() -> waitForNetwork(work.capture));
             return;
           }
           Object[] access = PageAccess.check(work.page);
@@ -97,6 +120,7 @@ public final class PageResolver {
   private void idle() {
     running = false;
     current = null;
+    CaptureService.stop(context);
     if (worker != null) {
       browser.closeWorker(worker);
       worker = null;
@@ -123,6 +147,7 @@ public final class PageResolver {
     capture = null;
     startTries = 0;
     resent = false;
+    if (work.capture) CaptureService.update(context, "재생 저장 · 페이지 여는 중", work.label, -1);
     browser.loadWorker(worker, work.page);
     main.postDelayed(
         () -> {
@@ -130,6 +155,43 @@ public final class PageResolver {
           else poll(work);
         },
         500);
+  }
+
+  /** Whether the device has a connection that reaches the internet. */
+  private boolean online() {
+    try {
+      android.net.ConnectivityManager cm = context.getSystemService(android.net.ConnectivityManager.class);
+      android.net.Network network = cm.getActiveNetwork();
+      android.net.NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+      return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    } catch (RuntimeException unknown) {
+      return true;
+    }
+  }
+
+  /** The queue holds still until the connection is back, then continues with the same page. */
+  private void waitForNetwork(boolean capture) {
+    if (closed) return;
+    if (online()) {
+      main.postDelayed(this::next, 1_000);
+      return;
+    }
+    if (capture) CaptureService.update(context, "재생 저장 · 인터넷 연결 대기 중", "연결되면 이어서 진행합니다", -1);
+    main.postDelayed(() -> waitForNetwork(capture), 5_000);
+  }
+
+  /** The connection dropped during a capture: the page goes back to the queue (saved again later). */
+  private void requeueOffline(TaskManager.PageWork work) {
+    if (capture != null) capture.discard();
+    capture = null;
+    tasks.pageInterrupted(work.item);
+    if (closed || current != work) return;
+    current = null;
+    if (worker != null) {
+      worker.stopped = null;
+      browser.loadWorker(worker, "about:blank");
+    }
+    main.postDelayed(() -> waitForNetwork(true), 1_000);
   }
 
   // ------------------------------------------------------------------ save queue (capture)
@@ -177,8 +239,8 @@ public final class PageResolver {
     MseCapture.Stats s = capture.stats();
     if (s.encrypted()) {
       capture.discard();
+      tasks.captureFailed(work.item, TaskManager.BLOCKED, "DRM", capture.report());
       capture = null;
-      tasks.captureFailed(work.item, TaskManager.BLOCKED, "DRM");
       donePage(work);
       return;
     }
@@ -187,6 +249,10 @@ public final class PageResolver {
       lastGrowth = now;
     }
     boolean nearEnd = s.duration() > 0 && s.position() >= s.duration() * 0.97;
+    if (!s.ended() && !nearEnd && now - lastGrowth >= 15_000 && !online()) {
+      requeueOffline(work);
+      return;
+    }
     if (s.ended() && s.bytes() > 0) {
       finishCapture(work);
       return;
@@ -200,8 +266,9 @@ public final class PageResolver {
       }
       if (now - captureStartedAt >= CAPTURE_NO_DATA_MS) {
         capture.discard();
+        tasks.captureFailed(
+            work.item, TaskManager.NO_MEDIA, s.hooked() ? "CAPTURE_NO_DATA" : "CAPTURE_NOT_MSE", capture.report());
         capture = null;
-        tasks.captureFailed(work.item, TaskManager.NO_MEDIA, s.hooked() ? "CAPTURE_NO_DATA" : "CAPTURE_NOT_MSE");
         donePage(work);
         return;
       }
@@ -209,20 +276,31 @@ public final class PageResolver {
       if (nearEnd) finishCapture(work);
       else {
         capture.discard();
+        tasks.captureFailed(work.item, TaskManager.I_FAILED, "CAPTURE_STALLED", capture.report());
         capture = null;
-        tasks.captureFailed(work.item, TaskManager.I_FAILED, "CAPTURE_STALLED");
         donePage(work);
       }
       return;
     }
     int percent = s.duration() > 0 && s.position() >= 0 ? (int) (s.position() * 100 / s.duration()) : 0;
-    tasks.captureProgress(work.item, percent, s.bytes());
+    tasks.captureProgress(
+        work.item, percent, s.bytes(), s.duration() > 0 ? (long) (s.duration() * 1000) : -1, s.height());
+    CaptureService.update(
+        context,
+        "재생 저장 중 · " + percent + "%",
+        String.format(Locale.ROOT, "%.1fMB · ", s.bytes() / 1048576.0) + work.label,
+        percent);
     main.postDelayed(() -> pollCapture(work), 1_000);
   }
 
   private boolean startCapture(TaskManager.PageWork work) {
+    // The post's own title as the page reports it (og:title / h1), else the name it was queued with.
+    String title = worker.detector.titleOf(work.page);
+    if (title == null || title.isBlank()) title = worker.detector.titleOf(worker.url);
+    if (title != null && !title.isBlank()) tasks.captureTitle(work.item, title);
+    else title = work.label;
     try {
-      capture = MseCapture.start(context, worker.session, work.label, true);
+      capture = MseCapture.start(context, worker.session, title, true);
     } catch (Exception failed) {
       capture = null;
       return false;
@@ -250,6 +328,7 @@ public final class PageResolver {
 
   private void finishCapture(TaskManager.PageWork work) {
     MseCapture done = capture;
+    CaptureService.update(context, "재생 저장 · 파일 만드는 중", work.label, -1);
     done.stop();
     try {
       extension.capture(worker.session, new org.json.JSONObject().put("kind", "mse-stop"));
@@ -258,16 +337,23 @@ public final class PageResolver {
     io.execute(
         () -> {
           try {
-            MseCapture.Saved saved = done.finish(new TransferControl());
-            tasks.captureDone(work.item, saved.uri().toString(), saved.bytes(), saved.raw() ? "CAPTURE_RAW_TRACK" : "");
+            MseCapture.Saved saved = done.finish(new TransferControl(), true);
+            tasks.captureDone(
+                work.item, saved.uri().toString(), saved.bytes(), saved.raw() ? "CAPTURE_RAW_TRACK" : "", done.report());
           } catch (MseCapture.CaptureException empty) {
-            tasks.captureFailed(work.item, TaskManager.NO_MEDIA, "CAPTURE_NO_DATA");
+            if ("INCOMPLETE".equals(empty.code)) tasks.captureIncomplete(work.item, done.report());
+            else tasks.captureFailed(work.item, TaskManager.NO_MEDIA, "CAPTURE_NO_DATA", done.report());
           } catch (DownloadError e) {
             boolean drm = e.category == DownloadError.Category.DRM;
-            tasks.captureFailed(work.item, drm ? TaskManager.BLOCKED : TaskManager.I_FAILED, drm ? "DRM" : "CAPTURE_BUILD_FAILED");
+            tasks.captureFailed(
+                work.item, drm ? TaskManager.BLOCKED : TaskManager.I_FAILED, drm ? "DRM" : "CAPTURE_BUILD_FAILED", done.report());
           } catch (Exception e) {
             String detail = String.valueOf(e.getMessage());
-            tasks.captureFailed(work.item, TaskManager.I_FAILED, detail.contains("ENOSPC") ? "NO_SPACE" : "CAPTURE_BUILD_FAILED");
+            tasks.captureFailed(
+                work.item,
+                TaskManager.I_FAILED,
+                detail.contains("ENOSPC") ? "NO_SPACE" : "CAPTURE_BUILD_FAILED",
+                done.report());
           }
           main.post(
               () -> {
@@ -372,8 +458,147 @@ public final class PageResolver {
     }
   }
 
+  // ------------------------------------------------------------------ naming saved captures
+
+  /**
+   * Names the given saved captures after their posts: each page is opened on the hidden page only
+   * to read its title (nothing is played or saved), and the file is renamed. One run at a time;
+   * false when a run is already going. {@code result} gets a one-line summary on the main thread.
+   */
+  public boolean retitle(List<TaskManager.Retitle> targets, java.util.function.Consumer<String> result) {
+    if (closed || retitling != null || !retitles.isEmpty()) return false;
+    retitles.addAll(targets);
+    retitleTotal = targets.size();
+    retitleDone = retitleRenamed = retitleUntitled = retitleRedo = 0;
+    Map<String, Integer> pages = new HashMap<>();
+    for (TaskManager.Retitle r : targets) pages.merge(mediaPath(r.page), 1, Integer::sum);
+    retitleDuplicates = 0;
+    for (int count : pages.values()) retitleDuplicates += count - 1;
+    retitleResult = result;
+    if (running) return true; // taken after the waiting pages
+    running = true;
+    next();
+    return true;
+  }
+
+  private void loadRetitle() {
+    if (closed) return;
+    TaskManager.Retitle r = retitles.poll();
+    if (r == null) {
+      idle();
+      return;
+    }
+    if (worker == null) worker = browser.openWorker();
+    retitling = r;
+    startedAt = SystemClock.elapsedRealtime();
+    stoppedAt = 0;
+    int loadsBefore = worker.loads;
+    worker.stopped =
+        () ->
+            main.post(
+                () -> {
+                  if (retitling == r && stoppedAt == 0 && worker.loads > loadsBefore)
+                    stoppedAt = SystemClock.elapsedRealtime();
+                });
+    CaptureService.update(
+        context,
+        "재생 저장 파일 이름 정리 중",
+        (retitleDone + 1) + " / " + retitleTotal,
+        retitleTotal == 0 ? -1 : retitleDone * 100 / retitleTotal);
+    MseCapture.clearProbe(worker.session);
+    browser.loadWorker(worker, r.page);
+    main.postDelayed(() -> pollRetitle(r), 500);
+  }
+
+  private void pollRetitle(TaskManager.Retitle r) {
+    if (closed || retitling != r || worker == null) return;
+    long now = SystemClock.elapsedRealtime();
+    String title = worker.detector.titleOf(r.page);
+    if (title == null || title.isBlank()) title = worker.detector.titleOf(worker.url);
+    if (stoppedAt > 0) {
+      // Ask the page's player how long its video is (to tell a cut-short file).
+      try {
+        extension.capture(worker.session, new org.json.JSONObject().put("kind", "mse-probe"));
+      } catch (Exception ignored) {
+      }
+    }
+    double pageSeconds = MseCapture.probed(worker.session);
+    boolean read =
+        title != null
+            && !title.isBlank()
+            && stoppedAt > 0
+            && now - stoppedAt >= 1_500
+            && (pageSeconds > 0 || now - stoppedAt >= 8_000);
+    if (!read && now - startedAt < 25_000) {
+      main.postDelayed(() -> pollRetitle(r), 500);
+      return;
+    }
+    String found = title;
+    io.execute(
+        () -> {
+          boolean renamed = found != null && !found.isBlank() && rename(r, found);
+          // Missing parts (a hole, or shorter than the page's video): saved again, old file kept
+          // until the new one is complete.
+          com.adownloader.app.capture.SavedCheck.Result check =
+              com.adownloader.app.capture.SavedCheck.check(context, android.net.Uri.parse(r.uri));
+          boolean redo = check != null && check.incomplete(pageSeconds);
+          if (redo) tasks.captureRedo(r.item);
+          main.post(
+              () -> {
+                retitleDone++;
+                if (renamed) retitleRenamed++;
+                else retitleUntitled++;
+                if (redo) retitleRedo++;
+                retitling = null;
+                if (worker != null) {
+                  worker.stopped = null;
+                  browser.loadWorker(worker, "about:blank");
+                }
+                if (retitles.isEmpty()) {
+                  java.util.function.Consumer<String> result = retitleResult;
+                  retitleResult = null;
+                  if (result != null)
+                    result.accept(
+                        "이름 정리 끝: "
+                            + retitleTotal
+                            + "개 중 "
+                            + retitleRenamed
+                            + "개를 게시물 제목으로 바꿨습니다"
+                            + (retitleUntitled > 0 ? " · 제목을 읽지 못함 " + retitleUntitled + "개" : "")
+                            + (retitleDuplicates > 0 ? " · 같은 게시물에서 받은 중복 " + retitleDuplicates + "개" : "")
+                            + (retitleRedo > 0 ? " · 불완전 의심 " + retitleRedo + "개는 대기열에서 다시 받습니다" : ""));
+                }
+                main.postDelayed(this::next, 300);
+              });
+        });
+  }
+
+  /** Renames the saved file (Android keeps names unique in the folder); true when it now has the title. */
+  private boolean rename(TaskManager.Retitle r, String title) {
+    String name = MseCapture.fileName(title);
+    String base = name.substring(0, name.length() - 4);
+    android.content.ContentResolver resolver = context.getContentResolver();
+    android.net.Uri uri = android.net.Uri.parse(r.uri);
+    for (int n = 1; n <= 20; n++) {
+      String candidate = n == 1 ? name : base + " (" + n + ").mp4";
+      try {
+        android.content.ContentValues v = new android.content.ContentValues();
+        v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, candidate);
+        if (resolver.update(uri, v, null, null) > 0) {
+          tasks.captureTitle(r.item, title);
+          return true;
+        }
+        return false; // the file is gone
+      } catch (RuntimeException taken) {
+        // Name in use (or refused): try the next numbered name.
+      }
+    }
+    return false;
+  }
+
   public void close() {
     closed = true;
+    if (current_ == this) current_ = null;
     tasks.setPageWorkListener(null);
     main.removeCallbacksAndMessages(null);
     io.shutdownNow();

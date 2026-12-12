@@ -148,11 +148,25 @@ public final class MainActivity extends AppCompatActivity
                 }
                 if (browser != null && browser.canGoBack()) browser.goBack();
                 else if (browser != null && browser.tabs().size() > 1) {
-                  for (int i = 0; i < browser.tabs().size(); i++)
-                    if (browser.tabs().get(i).session == browser.getSession()) {
-                      browser.closeTab(i);
-                      break;
-                    }
+                  // No earlier page left: going back would close the whole tab, so ask first.
+                  org.mozilla.geckoview.GeckoSession session = browser.getSession();
+                  com.adownloader.app.ui.UiSheets.action(
+                      MainActivity.this,
+                      R.drawable.ic_close,
+                      "이 탭을 닫을까요?",
+                      "이 탭에는 돌아갈 이전 페이지가 없습니다. 닫으면 탭이 목록에서 사라집니다.",
+                      "취소",
+                      "탭 닫기",
+                      () -> {
+                        if (browser == null) return;
+                        for (int i = 0; i < browser.tabs().size(); i++)
+                          if (browser.tabs().get(i).session == session) {
+                            browser.closeTab(i);
+                            break;
+                          }
+                      },
+                      null,
+                      null);
                 } else finish();
               }
             });
@@ -168,6 +182,9 @@ public final class MainActivity extends AppCompatActivity
     Uri incoming = getIntent().getData();
     if (incoming != null
         && ("https".equals(incoming.getScheme()) || "http".equals(incoming.getScheme()))) {
+      // Opened with a link: that page alone. The saved tabs are kept for the next normal start and
+      // are only replaced once this session opens tabs of its own.
+      linkLaunch = true;
       currentUrl = incoming.toString();
       browser.load(currentUrl);
       return;
@@ -175,10 +192,30 @@ public final class MainActivity extends AppCompatActivity
     browserData.load(
         saved -> {
           if (isDestroyed()) return;
-          if (browser.restoreTabs(saved.optJSONObject("tabs"))) return;
-          currentUrl = saved.optString("url", "https://www.google.com");
-          if (!browser.restore(saved.optString("session", null))) browser.load(currentUrl);
+          if (!browser.restoreTabs(saved.optJSONObject("tabs"))) {
+            currentUrl = saved.optString("url", "https://www.google.com");
+            if (!browser.restore(saved.optString("session", null))) browser.load(currentUrl);
+          }
+          tabsReady = true;
         });
+  }
+
+  private boolean linkLaunch;
+
+  /** True once the saved tabs were restored: only then may the open tabs be saved over them. */
+  private boolean tabsReady;
+
+  private final Runnable saveTabsSoon =
+      () -> {
+        if (tabsReady && browser != null && browserData != null && !isDestroyed())
+          browserData.saveTabs(browser.snapshotTabs(true));
+      };
+
+  /** Saves the open tabs shortly after they change, so an update or a killed app keeps them. */
+  private void scheduleTabSave() {
+    if (!tabsReady) return;
+    handler.removeCallbacks(saveTabsSoon);
+    handler.postDelayed(saveTabsSoon, 1_500);
   }
 
   private void bindShell() {
@@ -314,6 +351,11 @@ public final class MainActivity extends AppCompatActivity
               @Override
               public void batch(java.util.List<MediaCandidate> items, java.util.List<String> labels) {
                 startBatch(items, labels);
+              }
+
+              @Override
+              public void capture() {
+                if (browserTools != null) browserTools.enqueueCapture();
               }
 
               @Override
@@ -543,6 +585,29 @@ public final class MainActivity extends AppCompatActivity
     }
   }
 
+  /** Opens the page of a play-while-saving entry (its failed row's "페이지 열기"). */
+  public void openCapturePage(long item) {
+    var tasks = com.adownloader.app.tasks.TaskManager.get(this);
+    tasks.execute(
+        () -> {
+          String url = tasks.store.secret(item).optString("page");
+          runOnUiThread(
+              () -> {
+                if (isDestroyed()) return;
+                if (url.isEmpty()) {
+                  notice("이전 주소를 복원할 수 없습니다. 사이트에서 영상을 다시 열어 주세요.");
+                  return;
+                }
+                selectPage(R.id.nav_browser);
+                if (initialLoaded) browser.load(url);
+                else {
+                  currentUrl = url;
+                  getIntent().setData(Uri.parse(url));
+                }
+              });
+        });
+  }
+
   public void openJobPage(long id) {
     refreshOffers.clear();
     com.adownloader.app.jobs.DownloadJobs.get(this)
@@ -615,6 +680,8 @@ public final class MainActivity extends AppCompatActivity
             counter.setContentDescription("열린 탭 " + browser.tabs().size() + "개");
           }
           if (browserTools != null) browserTools.onTabsChanged();
+          if (!tabsReady && linkLaunch && browser.tabs().size() > 1) tabsReady = true;
+          scheduleTabSave();
         });
   }
 
@@ -644,6 +711,7 @@ public final class MainActivity extends AppCompatActivity
   @Override
   public void onPageFinished(String url, String title) {
     if (browserData != null) browserData.remember(url, title, false);
+    runOnUiThread(this::scheduleTabSave);
   }
 
   @Override
@@ -843,7 +911,7 @@ public final class MainActivity extends AppCompatActivity
     if (browser != null) {
       browser.setAppForeground(false);
       browser.setActive(false);
-      browserData.saveTabs(browser.snapshotTabs(true));
+      if (tabsReady) browserData.saveTabs(browser.snapshotTabs(true));
     }
     super.onPause();
   }
@@ -875,7 +943,7 @@ public final class MainActivity extends AppCompatActivity
 
   @Override
   protected void onDestroy() {
-    if (isFinishing() && !isChangingConfigurations() && browser != null && browserData != null)
+    if (tabsReady && isFinishing() && !isChangingConfigurations() && browser != null && browserData != null)
       browserData.saveTabs(browser.snapshotTabs(true));
     handler.removeCallbacksAndMessages(null);
     if (records != null) records.close();
