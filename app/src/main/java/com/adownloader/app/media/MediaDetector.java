@@ -282,10 +282,19 @@ public final class MediaDetector {
 
   /** The title the page reported for itself (post title), or null. */
   public synchronized String titleOf(String page) {
+    if (page == null) return null;
+    String title = pageTitles.get(pageKey(page));
+    // A site-wide title (the same for other posts of the site) does not name this post.
+    return SiteTitles.shared(page, title) ? null : title;
+  }
+
+  /** The title the page reported, site-wide or not. */
+  public synchronized String reportedTitleOf(String page) {
     return page == null ? null : pageTitles.get(pageKey(page));
   }
 
   public synchronized void pageTitle(String page, String title) {
+    SiteTitles.seen(page, title);
     if (page != null && title != null && !title.isBlank()) {
       pageTitles.put(pageKey(page), title.substring(0, Math.min(300, title.length())));
       while (pageTitles.size() > 10) pageTitles.remove(pageTitles.keySet().iterator().next());

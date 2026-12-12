@@ -63,6 +63,8 @@ public final class PageResolver {
   private TaskManager.Retitle retitling;
   private int retitleTotal, retitleDone, retitleRenamed, retitleUntitled, retitleDuplicates, retitleRedo;
   private java.util.function.Consumer<String> retitleResult;
+  /** Per page read: {Retitle, title or null, page address it ended on}; renamed at the end. */
+  private final List<Object[]> retitleFound = new ArrayList<>();
   private long captureStartedAt, lastGrowth, lastBytes;
   private int startTries;
   private boolean resent;
@@ -298,7 +300,9 @@ public final class PageResolver {
     String title = worker.detector.titleOf(work.page);
     if (title == null || title.isBlank()) title = worker.detector.titleOf(worker.url);
     if (title != null && !title.isBlank()) tasks.captureTitle(work.item, title);
-    else title = work.label;
+    else
+      title =
+          com.adownloader.app.media.SiteTitles.shared(work.page, work.label) ? "" : work.label;
     try {
       capture = MseCapture.start(context, worker.session, title, true);
     } catch (Exception failed) {
@@ -470,6 +474,7 @@ public final class PageResolver {
     retitles.addAll(targets);
     retitleTotal = targets.size();
     retitleDone = retitleRenamed = retitleUntitled = retitleRedo = 0;
+    retitleFound.clear();
     Map<String, Integer> pages = new HashMap<>();
     for (TaskManager.Retitle r : targets) pages.merge(mediaPath(r.page), 1, Integer::sum);
     retitleDuplicates = 0;
@@ -513,8 +518,8 @@ public final class PageResolver {
   private void pollRetitle(TaskManager.Retitle r) {
     if (closed || retitling != r || worker == null) return;
     long now = SystemClock.elapsedRealtime();
-    String title = worker.detector.titleOf(r.page);
-    if (title == null || title.isBlank()) title = worker.detector.titleOf(worker.url);
+    String title = worker.detector.reportedTitleOf(r.page);
+    if (title == null || title.isBlank()) title = worker.detector.reportedTitleOf(worker.url);
     if (stoppedAt > 0) {
       // Ask the page's player how long its video is (to tell a cut-short file).
       try {
@@ -534,9 +539,9 @@ public final class PageResolver {
       return;
     }
     String found = title;
+    String page = worker.url == null ? r.page : worker.url;
     io.execute(
         () -> {
-          boolean renamed = found != null && !found.isBlank() && rename(r, found);
           // Missing parts (a hole, or shorter than the page's video): saved again, old file kept
           // until the new one is complete.
           com.adownloader.app.capture.SavedCheck.Result check =
@@ -546,8 +551,7 @@ public final class PageResolver {
           main.post(
               () -> {
                 retitleDone++;
-                if (renamed) retitleRenamed++;
-                else retitleUntitled++;
+                retitleFound.add(new Object[] {r, found, page});
                 if (redo) retitleRedo++;
                 retitling = null;
                 if (worker != null) {
@@ -557,6 +561,33 @@ public final class PageResolver {
                 if (retitles.isEmpty()) {
                   java.util.function.Consumer<String> result = retitleResult;
                   retitleResult = null;
+                  List<Object[]> found_ = new ArrayList<>(retitleFound);
+                  retitleFound.clear();
+                  // Renamed once every page was read: a title several posts of a site share is
+                  // the site's name, so those files keep their names.
+                  io.execute(
+                      () -> {
+                        for (Object[] f : found_) {
+                          TaskManager.Retitle fr = (TaskManager.Retitle) f[0];
+                          String t = (String) f[1], pg = (String) f[2];
+                          boolean ok =
+                              t != null
+                                  && !t.isBlank()
+                                  && !com.adownloader.app.media.SiteTitles.shared(fr.page, t)
+                                  && !com.adownloader.app.media.SiteTitles.shared(pg, t)
+                                  && rename(fr, t);
+                          if (ok) retitleRenamed++;
+                          else retitleUntitled++;
+                        }
+                        main.post(() -> retitleSummary(result));
+                      });
+                }
+                main.postDelayed(this::next, 300);
+              });
+        });
+  }
+
+  private void retitleSummary(java.util.function.Consumer<String> result) {
                   if (result != null)
                     result.accept(
                         "이름 정리 끝: "
@@ -564,13 +595,9 @@ public final class PageResolver {
                             + "개 중 "
                             + retitleRenamed
                             + "개를 게시물 제목으로 바꿨습니다"
-                            + (retitleUntitled > 0 ? " · 제목을 읽지 못함 " + retitleUntitled + "개" : "")
+                            + (retitleUntitled > 0 ? " · 게시물 제목을 찾지 못해 그대로 둠 " + retitleUntitled + "개" : "")
                             + (retitleDuplicates > 0 ? " · 같은 게시물 중복 " + retitleDuplicates + "개는 이름 뒤에 (2), (3)을 붙였습니다" : "")
                             + (retitleRedo > 0 ? " · 불완전 의심 " + retitleRedo + "개는 대기열에서 다시 받습니다" : ""));
-                }
-                main.postDelayed(this::next, 300);
-              });
-        });
   }
 
   /** Renames the saved file (Android keeps names unique in the folder); true when it now has the title. */
