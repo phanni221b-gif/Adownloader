@@ -629,6 +629,7 @@ public final class RecordsController {
   }
 
   private void bindActions(DownloadHolder holder, JSONObject row) {
+    bindDelete(holder, row);
     if (row.optBoolean("capture")) {
       bindCaptureActions(holder, row);
       return;
@@ -694,6 +695,60 @@ public final class RecordsController {
                 null,
                 null));
     if (!state.equals("COMPLETED")) holder.detail.setText(detail(row, state, id));
+  }
+
+  /** "삭제" on a finished row: removes the saved video and the record together, after one confirm. */
+  private void bindDelete(DownloadHolder holder, JSONObject row) {
+    String state = row.optString("jobState");
+    boolean capture = row.optBoolean("capture");
+    long job = row.optLong("job"), task = row.optLong("captureTask");
+    boolean finished =
+        state.equals("COMPLETED")
+            || state.equals("FAILED")
+            || state.equals("CANCELED")
+            || state.equals("NEEDS_REFRESH");
+    boolean deletable = finished && !row.optBoolean("recovering") && (capture ? task > 0 : job > 0);
+    holder.delete.setVisibility(deletable ? View.VISIBLE : View.GONE);
+    if (!deletable) return;
+    String uri = row.optString("uri");
+    boolean file = state.equals("COMPLETED") && !uri.isEmpty();
+    String name = row.optString("name");
+    holder.delete.setOnClickListener(
+        v ->
+            UiSheets.action(
+                activity,
+                R.drawable.ic_block,
+                "완전 삭제",
+                (name.isEmpty() ? "" : name + "\n")
+                    + (file
+                        ? "영상 파일과 다운로드 기록을 함께 지웁니다. 삭제한 파일은 복구할 수 없습니다."
+                        : "다운로드 기록과 받다 만 데이터를 지웁니다."),
+                "취소",
+                "삭제",
+                () ->
+                    io.execute(
+                        () -> {
+                          boolean fileGone = true;
+                          if (file) {
+                            try {
+                              fileGone =
+                                  activity.getContentResolver().delete(Uri.parse(uri), null, null) > 0
+                                      || !row.optBoolean("available", true);
+                            } catch (RuntimeException notAllowed) {
+                              fileGone = false;
+                            }
+                          }
+                          if (capture) com.adownloader.app.tasks.TaskManager.get(activity).delete(task);
+                          else com.adownloader.app.jobs.DownloadJobs.get(activity).clearRecords(java.util.Set.of(job));
+                          boolean ok = fileGone;
+                          main.post(
+                              () -> {
+                                toast(ok ? "삭제했습니다." : "기록은 지웠지만 영상 파일은 지우지 못했습니다. 파일 관리 앱에서 지워 주세요.");
+                                main.postDelayed(() -> refresh(false), 300);
+                              });
+                        }),
+                null,
+                null));
   }
 
   /** The same buttons as a download row, acting on the play-while-saving entry. */
@@ -776,7 +831,7 @@ public final class RecordsController {
   private static final class DownloadHolder extends RecyclerView.ViewHolder {
     final TextView title, subtitle, detail;
     final View diagnostic;
-    final com.google.android.material.button.MaterialButton open, primary, secondary;
+    final com.google.android.material.button.MaterialButton open, primary, secondary, delete;
     final ImageView image;
     final LinearProgressIndicator progress;
 
@@ -789,6 +844,7 @@ public final class RecordsController {
       diagnostic = view.findViewById(R.id.item_diagnostic);
       primary = view.findViewById(R.id.item_primary);
       secondary = view.findViewById(R.id.item_secondary);
+      delete = view.findViewById(R.id.item_delete);
       image = view.findViewById(R.id.item_thumbnail);
       progress = view.findViewById(R.id.item_progress);
     }
