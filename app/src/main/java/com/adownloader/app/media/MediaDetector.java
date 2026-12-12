@@ -36,6 +36,7 @@ public final class MediaDetector {
   }
 
   private final Map<String, String> pageTitles = new LinkedHashMap<>();
+  private final Map<String, List<String>> pageTitleOptions = new LinkedHashMap<>();
   private final Map<String, String> resourcePages = new LinkedHashMap<>();
   private final LinkedHashMap<String, Map<String, String>> resourceHeaders = new LinkedHashMap<>();
 
@@ -283,9 +284,33 @@ public final class MediaDetector {
   /** The title the page reported for itself (post title), or null. */
   public synchronized String titleOf(String page) {
     if (page == null) return null;
+    // A site-wide title (the same for other posts of the site) does not name this post: the next
+    // title the page offered (its heading, ...) is used instead.
+    List<String> options = pageTitleOptions.get(pageKey(page));
+    if (options != null)
+      for (String option : options) if (!SiteTitles.shared(page, option)) return option;
     String title = pageTitles.get(pageKey(page));
-    // A site-wide title (the same for other posts of the site) does not name this post.
     return SiteTitles.shared(page, title) ? null : title;
+  }
+
+  /** Every title the page offered, best first (og:title, headings, document title, ...). */
+  public synchronized void pageTitles(String page, List<String> titles) {
+    if (page == null || titles == null || titles.isEmpty()) return;
+    for (String t : titles) SiteTitles.seen(page, t);
+    pageTitleOptions.put(pageKey(page), new ArrayList<>(titles));
+    while (pageTitleOptions.size() > 10)
+      pageTitleOptions.remove(pageTitleOptions.keySet().iterator().next());
+  }
+
+  /** Every title the page offered, best first (site-wide ones included). */
+  public synchronized List<String> titleOptions(String page) {
+    List<String> out = new ArrayList<>();
+    if (page == null) return out;
+    List<String> options = pageTitleOptions.get(pageKey(page));
+    if (options != null) out.addAll(options);
+    String title = pageTitles.get(pageKey(page));
+    if (title != null && !title.isBlank() && !out.contains(title)) out.add(title);
+    return out;
   }
 
   /** The title the page reported, site-wide or not. */

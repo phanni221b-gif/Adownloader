@@ -63,7 +63,7 @@ public final class PageResolver {
   private TaskManager.Retitle retitling;
   private int retitleTotal, retitleDone, retitleRenamed, retitleUntitled, retitleDuplicates, retitleRedo;
   private java.util.function.Consumer<String> retitleResult;
-  /** Per page read: {Retitle, title or null, page address it ended on}; renamed at the end. */
+  /** Per page read: {Retitle, its title options, page address it ended on}; renamed at the end. */
   private final List<Object[]> retitleFound = new ArrayList<>();
   private long captureStartedAt, lastGrowth, lastBytes;
   private int startTries;
@@ -538,8 +538,9 @@ public final class PageResolver {
       main.postDelayed(() -> pollRetitle(r), 500);
       return;
     }
-    String found = title;
     String page = worker.url == null ? r.page : worker.url;
+    List<String> found = worker.detector.titleOptions(r.page);
+    for (String t : worker.detector.titleOptions(page)) if (!found.contains(t)) found.add(t);
     io.execute(
         () -> {
           // Missing parts (a hole, or shorter than the page's video): saved again, old file kept
@@ -569,13 +570,18 @@ public final class PageResolver {
                       () -> {
                         for (Object[] f : found_) {
                           TaskManager.Retitle fr = (TaskManager.Retitle) f[0];
-                          String t = (String) f[1], pg = (String) f[2];
-                          boolean ok =
-                              t != null
-                                  && !t.isBlank()
-                                  && !com.adownloader.app.media.SiteTitles.shared(fr.page, t)
-                                  && !com.adownloader.app.media.SiteTitles.shared(pg, t)
-                                  && rename(fr, t);
+                          @SuppressWarnings("unchecked")
+                          List<String> options = (List<String>) f[1];
+                          String pg = (String) f[2], t = null;
+                          for (String o : options)
+                            if (o != null
+                                && !o.isBlank()
+                                && !com.adownloader.app.media.SiteTitles.shared(fr.page, o)
+                                && !com.adownloader.app.media.SiteTitles.shared(pg, o)) {
+                              t = o;
+                              break;
+                            }
+                          boolean ok = t != null && rename(fr, t);
                           if (ok) retitleRenamed++;
                           else retitleUntitled++;
                         }

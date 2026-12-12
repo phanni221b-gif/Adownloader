@@ -32,10 +32,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  assert.equal(live.paused,false,'the rescan does not touch playback');
  r.context.adownloaderRescan();await flush();assert.equal(count('candidate')-c0,4,'a second rescan again sends each address once');
  live.paused=true;const s0=count('stream-signal',x=>x.signal==='RESCAN');assert.equal(r.context.adownloaderRescan(),0);await flush();assert.equal(count('stream-signal',x=>x.signal==='RESCAN')-s0,1,'with nothing playing the page summary is still refreshed');}
- {const store={'adl-site-titles:https://example.test':JSON.stringify(['야동 사이트 인기 영상','example'])};const g=fixture(true,{sessionStorage:{getItem:k=>store[k]||null,setItem(){}}});
-  const meta=async()=>{g.mutate([{type:'attributes',attributeName:'content',target:{}}]);await flush();return g.sent.filter(x=>x.kind==='page-meta').at(-1);};
-  g.selectors.set('meta[property="og:title"]',{content:'야동 사이트 인기 영상'});g.selectors.set('h1',{textContent:'실제 게시물 제목'});assert.equal((await meta()).pageTitle,'실제 게시물 제목','a site-wide og:title is skipped for the post heading');
-  g.selectors.delete('h1');g.selectors.set('meta[name="twitter:title"]',{content:'다른 게시물 - 야동 사이트 인기 영상'});assert.equal((await meta()).pageTitle,'다른 게시물','the site title is cut from a post title');
-  g.selectors.delete('meta[name="twitter:title"]');assert.equal((await meta()).pageTitle,'Document','falls back to the document title');}
+ {const g=fixture();const meta=async()=>{g.mutate([{type:'attributes',attributeName:'content',target:{}}]);await flush();return g.sent.filter(x=>x.kind==='page-meta').at(-1);};
+  g.selectors.set('meta[property="og:title"]',{content:'사이트 공통 제목'});g.selectors.set('h1',{textContent:' 실제  게시물 제목 '});const m=await meta();assert.equal(m.pageTitle,'사이트 공통 제목');assert.equal(JSON.stringify(m.pageTitles),JSON.stringify(['사이트 공통 제목','실제 게시물 제목','Document']),'every title candidate goes to the app, which skips site-wide ones');}
  console.log('Content metadata priority, late title, incremental DOM/resources, SPA and iframe isolation, app rescan: PASS');
 })().catch(error=>{console.error(error);process.exitCode=1;});
