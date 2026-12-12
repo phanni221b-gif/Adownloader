@@ -337,7 +337,7 @@ public final class MseCapture {
 
   private Saved publish(File source, String mime, String extension, boolean raw) throws IOException {
     ContentResolver resolver = context.getContentResolver();
-    String name = fileName(title).replaceAll("\\.mp4$", extension);
+    String name = freeName(context, fileName(title).replaceAll("\\.mp4$", extension), null);
     ContentValues values = new ContentValues();
     values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
     values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
@@ -371,8 +371,49 @@ public final class MseCapture {
     return new Saved(uri, name, source.length(), raw);
   }
 
+  /** The numbered form of a taken name: "제목.mp4", then "제목 (2).mp4", "제목 (3).mp4", ... */
+  public static String numbered(String name, int n) {
+    if (n <= 1) return name;
+    int dot = name.lastIndexOf('.');
+    String base = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : "";
+    return base + " (" + n + ")" + ext;
+  }
+
   /**
-   * The saved file's name: the post title as it is (Android adds " (1)" when the name is taken), so
+   * The first of {@code name}, "name (2)", "name (3)", ... not used by another file in
+   * Movies/Adownloader ({@code self}, the file being renamed, does not count).
+   */
+  public static String freeName(Context context, String name, Uri self) {
+    ContentResolver resolver = context.getContentResolver();
+    long selfId = -1;
+    try {
+      if (self != null) selfId = android.content.ContentUris.parseId(self);
+    } catch (RuntimeException notNumbered) {
+    }
+    for (int n = 1; n < 1000; n++) {
+      String candidate = numbered(name, n);
+      boolean taken = false;
+      try (Cursor c =
+          resolver.query(
+              MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+              new String[] {MediaStore.MediaColumns._ID},
+              MediaStore.MediaColumns.DISPLAY_NAME
+                  + "=? AND "
+                  + MediaStore.MediaColumns.RELATIVE_PATH
+                  + " LIKE ?",
+              new String[] {candidate, "Movies/Adownloader%"},
+              null)) {
+        while (c != null && c.moveToNext()) if (c.getLong(0) != selfId) taken = true;
+      } catch (RuntimeException unreadable) {
+        return candidate;
+      }
+      if (!taken) return candidate;
+    }
+    return name;
+  }
+
+  /**
+   * The saved file's name: the post title as it is (a taken name gets " (2)", " (3)"), so
    * copies of one post line up. Without a usable title, a dated generic name.
    */
   public static String fileName(String title) {

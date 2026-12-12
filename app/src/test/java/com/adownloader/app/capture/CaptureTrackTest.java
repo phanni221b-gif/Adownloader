@@ -138,4 +138,11 @@ public class CaptureTrackTest {
     assertEquals(0, Fmp4.height(box("ftyp", new byte[4])));
   }
 
+
+  @org.junit.Test
+  public void takenNamesAreNumberedFromTwo() {
+    org.junit.Assert.assertEquals("게시물 제목.mp4", MseCapture.numbered("게시물 제목.mp4", 1));
+    org.junit.Assert.assertEquals("게시물 제목 (2).mp4", MseCapture.numbered("게시물 제목.mp4", 2));
+    org.junit.Assert.assertEquals("게시물 제목 (3).mp4", MseCapture.numbered("게시물 제목.mp4", 3));
+  }
 }

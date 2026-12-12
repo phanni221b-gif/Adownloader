@@ -565,7 +565,7 @@ public final class PageResolver {
                             + retitleRenamed
                             + "개를 게시물 제목으로 바꿨습니다"
                             + (retitleUntitled > 0 ? " · 제목을 읽지 못함 " + retitleUntitled + "개" : "")
-                            + (retitleDuplicates > 0 ? " · 같은 게시물에서 받은 중복 " + retitleDuplicates + "개" : "")
+                            + (retitleDuplicates > 0 ? " · 같은 게시물 중복 " + retitleDuplicates + "개는 이름 뒤에 (2), (3)을 붙였습니다" : "")
                             + (retitleRedo > 0 ? " · 불완전 의심 " + retitleRedo + "개는 대기열에서 다시 받습니다" : ""));
                 }
                 main.postDelayed(this::next, 300);
@@ -575,12 +575,13 @@ public final class PageResolver {
 
   /** Renames the saved file (Android keeps names unique in the folder); true when it now has the title. */
   private boolean rename(TaskManager.Retitle r, String title) {
-    String name = MseCapture.fileName(title);
-    String base = name.substring(0, name.length() - 4);
     android.content.ContentResolver resolver = context.getContentResolver();
     android.net.Uri uri = android.net.Uri.parse(r.uri);
-    for (int n = 1; n <= 20; n++) {
-      String candidate = n == 1 ? name : base + " (" + n + ").mp4";
+    String name = MseCapture.fileName(title);
+    String free = MseCapture.freeName(context, name, uri);
+    // Numbered "(2)", "(3)" names are checked first; Android may still refuse a name it sees taken.
+    for (int n = 1; n <= 50; n++) {
+      String candidate = n == 1 ? free : MseCapture.numbered(name, n + 1);
       try {
         android.content.ContentValues v = new android.content.ContentValues();
         v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, candidate);
