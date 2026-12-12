@@ -17,12 +17,20 @@ public final class CaptureService extends Service {
   static final int NOTIFICATION = 6110;
   private static final String CHANNEL = "adownloader_jobs";
   private static volatile String title = "재생 저장 준비 중", text = "";
-  private static volatile int percent = -1;
+  private static volatile String sub = "";
+  private static volatile int percent = -1, icon = android.R.drawable.stat_sys_download;
   private static volatile boolean running;
   private PowerManager.WakeLock wake;
 
   /** Shows (and starts, when needed) the queue's progress. Main thread. */
   static void update(Context context, String nowTitle, String nowText, int nowPercent) {
+    update(context, nowTitle, nowText, nowPercent, android.R.drawable.stat_sys_download, "");
+  }
+
+  /** As above, with the status-bar icon and a short line under the title (what waits next). */
+  static void update(Context context, String nowTitle, String nowText, int nowPercent, int nowIcon, String nowSub) {
+    icon = nowIcon;
+    sub = nowSub == null ? "" : nowSub;
     title = nowTitle;
     text = nowText == null ? "" : nowText;
     percent = nowPercent;
@@ -55,7 +63,8 @@ public final class CaptureService extends Service {
     Intent open = new Intent(context, MainActivity.class).setAction("OPEN_DOWNLOADS");
     open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
     return new Notification.Builder(context, CHANNEL)
-        .setSmallIcon(android.R.drawable.stat_sys_download)
+        .setSmallIcon(icon)
+        .setSubText(sub.isEmpty() ? null : sub)
         .setContentTitle(title)
         .setContentText(text)
         .setOnlyAlertOnce(true)
