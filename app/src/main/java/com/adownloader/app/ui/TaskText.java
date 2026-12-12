@@ -155,8 +155,6 @@ public final class TaskText {
         return "합치기에 실패해 받은 영상 트랙만 저장했습니다";
       case "CAPTURE_INCOMPLETE":
         return "세 번 받아도 영상 일부 구간이 빠져 저장하지 않았습니다. 다시 시도해 보세요";
-      case "DUPLICATE_REMOVED":
-        return "같은 게시물의 중복 파일이라 삭제했습니다";
       case "CAPTURE_INTERRUPTED":
         return "앱이 종료되어 재생 저장이 중단되었습니다. 다시 시도할 수 있습니다";
       case "NO_SPACE":

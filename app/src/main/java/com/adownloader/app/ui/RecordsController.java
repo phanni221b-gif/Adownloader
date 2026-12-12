@@ -327,15 +327,13 @@ public final class RecordsController {
                         + targets.size()
                         + "개의 이름을 게시물 제목으로 바꿉니다.\n각 페이지를 보이지 않게 하나씩 열어 제목만 읽고, 영상은 다시 받지 않습니다. "
                         + "같은 게시물에서 받은 파일은 이름 뒤에 (2), (3)이 붙습니다.\n"
-                        + "영상 길이가 페이지보다 짧거나 중간이 빈 파일은 대기열에서 다시 받고, 원래 파일은 새 파일이 빈틈없이 저장된 뒤에 지웁니다.\n"
-                        + "같은 게시물을 여러 번 받은 파일이 있으면, 끝난 뒤 가장 완전한 하나만 남기고 나머지를 지울지 물어봅니다.",
+                        + "영상 길이가 페이지보다 짧거나 중간이 빈 파일은 대기열에서 다시 받고, 원래 파일은 새 파일이 빈틈없이 저장된 뒤에 지웁니다.",
                     "취소",
                     "이름 정리 시작",
                     () -> {
                       com.adownloader.app.batch.PageResolver resolver =
                           com.adownloader.app.batch.PageResolver.current();
-                      if (resolver == null
-                          || !resolver.retitle(targets, this::toast, this::confirmDuplicates))
+                      if (resolver == null || !resolver.retitle(targets, this::toast))
                         toast("지금은 시작할 수 없습니다. 진행 중인 이름 정리가 끝난 뒤 다시 시도해 주세요.");
                       else toast("이름 정리를 시작했습니다. 진행은 알림에서 볼 수 있습니다.");
                     },
@@ -343,38 +341,6 @@ public final class RecordsController {
                     null);
               });
         });
-  }
-
-  /** Asks before deleting the extra copies the rename run found (one kept per post). */
-  private void confirmDuplicates(List<com.adownloader.app.tasks.TaskManager.Retitle> extra) {
-    if (disposed || extra.isEmpty()) return;
-    UiSheets.action(
-        activity,
-        R.drawable.ic_download,
-        "중복 파일 정리",
-        "같은 게시물에서 여러 번 받은 파일 "
-            + extra.size()
-            + "개를 찾았습니다.\n게시물마다 가장 완전한 파일(빈틈 없음 → 가장 김 → 가장 큼) 하나만 남기고 나머지 "
-            + extra.size()
-            + "개를 삭제할까요?\n삭제한 파일은 되돌릴 수 없습니다.",
-        "남겨 두기",
-        "중복 " + extra.size() + "개 삭제",
-        () ->
-            com.adownloader.app.tasks.TaskManager.get(activity)
-                .removeDuplicates(
-                    extra,
-                    counts ->
-                        main.post(
-                            () ->
-                                toast(
-                                    "중복 파일 "
-                                        + counts[0]
-                                        + "개를 삭제했습니다"
-                                        + (counts[1] > 0
-                                            ? " · " + counts[1] + "개는 지우지 못했습니다(파일 관리 앱에서 지워 주세요)"
-                                            : "")))),
-        null,
-        null);
   }
 
   /** Per job: picture height and length (ms) from its download plan, once known. */
