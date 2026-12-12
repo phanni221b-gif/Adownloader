@@ -182,9 +182,8 @@ public final class MainActivity extends AppCompatActivity
     Uri incoming = getIntent().getData();
     if (incoming != null
         && ("https".equals(incoming.getScheme()) || "http".equals(incoming.getScheme()))) {
-      // Opened with a link: that page alone. The saved tabs are kept for the next normal start and
-      // are only replaced once this session opens tabs of its own.
-      linkLaunch = true;
+      // Opened with a link: that page alone (nothing to restore), saved like any other tab.
+      tabsReady = true;
       currentUrl = incoming.toString();
       browser.load(currentUrl);
       return;
@@ -199,8 +198,6 @@ public final class MainActivity extends AppCompatActivity
           tabsReady = true;
         });
   }
-
-  private boolean linkLaunch;
 
   /** True once the saved tabs were restored: only then may the open tabs be saved over them. */
   private boolean tabsReady;
@@ -680,7 +677,6 @@ public final class MainActivity extends AppCompatActivity
             counter.setContentDescription("열린 탭 " + browser.tabs().size() + "개");
           }
           if (browserTools != null) browserTools.onTabsChanged();
-          if (!tabsReady && linkLaunch && browser.tabs().size() > 1) tabsReady = true;
           scheduleTabSave();
         });
   }
