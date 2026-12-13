@@ -457,19 +457,36 @@ public class MergeIntegrationTest {
   }
 
   @Test
-  public void whenTheReencodeFailsTheClipsAreJoinedPlainly() throws Exception {
+  public void whenTheReencodeFailsTheMergeStopsAndKeepsTheOriginals() throws Exception {
     List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("wide.mp4"));
     MergeEngine.Request r = request(inputs, MergePlanner.Mode.AUTO, "fallback-join");
     r.beforeTranscode = () -> {
       throw new MergeException(MergeException.Stage.MERGE, "TRANSCODE_ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED");
     };
     MergeEngine engine = new MergeEngine(context);
-    MergeEngine.Result result = run(engine, r);
-    assertEquals(MergePlanner.Method.JOIN, result.method);
-    JSONObject fallback = engine.report.getJSONObject("fallback");
-    assertEquals("TRANSCODE_ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED", fallback.getString("reason"));
-    assertEquals(List.of(0, 2), coloursAt(result.output, midpoints(2, 2_000_000)));
-    assertEquals(1, MergeFixtures.rowsIn(FOLDER));
+    try {
+      engine.run(r, (s, p, x) -> {}, new TransferControl());
+      fail("no plain join behind a failed re-encode");
+    } catch (MergeException e) {
+      assertEquals("TRANSCODE_ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED", e.code);
+    }
+    assertFalse(engine.report.has("fallback"));
+    assertEquals(0, MergeFixtures.rowsIn(FOLDER));
+
+    // A plain join (chosen explicitly) is repaired into one ordinary file: one sample entry.
+    MergeEngine joinEngine = new MergeEngine(context);
+    MergeEngine.Result joined = run(joinEngine, request(inputs, MergePlanner.Mode.JOIN, "to-repair"));
+    assertEquals(MergePlanner.Method.JOIN, joined.method);
+    MergeEngine repairEngine = new MergeEngine(context);
+    MergeEngine.Result repaired = run(repairEngine, request(List.of(joined.output), MergePlanner.Mode.REPAIR, "repaired"));
+    assertEquals(MergePlanner.Method.TRANSCODE, repaired.method);
+    try (android.os.ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(repaired.output, "r")) {
+      java.nio.channels.FileChannel ch = new java.io.FileInputStream(fd.getFileDescriptor()).getChannel();
+      assertEquals(1, com.adownloader.app.merge.Mp4SampleEntries.videoSampleEntryCount(ch));
+    }
+    assertEquals(List.of(0, 2), coloursAt(repaired.output, midpoints(2, 2_000_000)));
+    assertTrue("the file being repaired stays", MergeFixtures.exists(joined.output));
+    MergeFixtures.deleteFolder(FOLDER);
 
     // Not for a full disk: that stops as before.
     MergeFixtures.deleteFolder(FOLDER);
@@ -570,6 +587,20 @@ public class MergeIntegrationTest {
     assertFalse(MergeFixtures.exists(b));
     assertTrue(MergeFixtures.exists(deleted.output));
     assertEquals(List.of(0, 1), coloursAt(deleted.output, midpoints(2, 2_000_000)));
+  }
+
+  @Test
+  public void aPlainJoinNeverDeletesTheOriginals() throws Exception {
+    Uri a = MergeFixtures.mediaStoreCopy("c0.mp4", FOLDER + "src/", "join-a.mp4");
+    Uri b = MergeFixtures.mediaStoreCopy("wide.mp4", FOLDER + "src/", "join-b.mp4");
+    MergeEngine.Request join = request(List.of(a, b), MergePlanner.Mode.JOIN, "join-delete");
+    join.deleteSources = true;
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, join);
+    assertEquals(MergePlanner.Method.JOIN, result.method);
+    assertEquals(0, result.deletedSources);
+    assertEquals("JOIN_MAY_NOT_PLAY_EVERYWHERE", engine.report.getString("sourcesKept"));
+    assertTrue(MergeFixtures.exists(a) && MergeFixtures.exists(b));
   }
 
   /** A real, decodable result larger than 4 GiB (64-bit offsets), read back past the 4 GiB mark. */

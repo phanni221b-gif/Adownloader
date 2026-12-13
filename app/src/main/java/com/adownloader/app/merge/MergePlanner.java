@@ -16,7 +16,12 @@ public final class MergePlanner {
     LOSSLESS("무손실"),
     COMPATIBLE("호환성 우선"),
     /** Clips put one after another without re-encoding, even when their size or quality differ. */
-    JOIN("단순 이어붙이기");
+    JOIN("단순 이어붙이기"),
+    /**
+     * One finished video re-encoded into a plain MP4 (one sample entry, the usual H.264/AAC), for a
+     * file some players refuse, such as an earlier plain join.
+     */
+    REPAIR("복구");
 
     public final String label;
 
@@ -177,7 +182,7 @@ public final class MergePlanner {
         plan.refusal = "DRM_PROTECTED_INPUT";
         return plan;
       }
-    if (clips.size() < 2) {
+    if (clips.size() < (mode == Mode.REPAIR ? 1 : 2)) {
       plan.refused = true;
       plan.refusal = "NEED_TWO_OR_MORE";
       return plan;
@@ -219,9 +224,14 @@ public final class MergePlanner {
           return plan;
         }
         break;
+      case REPAIR:
+        plan.method = Method.TRANSCODE;
+        break;
       default:
         plan.method = copyable ? Method.STREAM_COPY : Method.TRANSCODE;
-        plan.joinFallback = !copyable && joinable;
+        // No plain join behind a failed re-encode: a join keeps one sample entry per clip, which
+        // some players (Samsung's, for one) refuse to open. A failed merge keeps the originals.
+        plan.joinFallback = false;
     }
     float minRate = Float.MAX_VALUE, maxRate = 0;
     for (ClipInfo c : clips)

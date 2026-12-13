@@ -36,6 +36,7 @@ final class DevicePicker {
   private final LinkedHashSet<String> chosen = new LinkedHashSet<>();
   private Set<String> already = new HashSet<>();
   private View content;
+  private String title = "기기에서 불러오기", action = "추가";
   private final Adapter adapter = new Adapter();
 
   private DevicePicker(
@@ -65,6 +66,21 @@ final class DevicePicker {
     new DevicePicker(activity, io, thumbnail, already, picked, files).open();
   }
 
+  /** As above with another title and button word (for example "복구"). */
+  static void show(
+      Activity activity,
+      ExecutorService io,
+      BiConsumer<ImageView, JSONObject> thumbnail,
+      String title,
+      String action,
+      Consumer<List<JSONObject>> picked,
+      Runnable files) {
+    DevicePicker picker = new DevicePicker(activity, io, thumbnail, new HashSet<>(), picked, files);
+    picker.title = title;
+    picker.action = action;
+    picker.open();
+  }
+
   static int sortIndex(String key) {
     for (int i = 0; i < SORT_KEYS.length; i++) if (SORT_KEYS[i].equals(key)) return i;
     return 0;
@@ -91,11 +107,13 @@ final class DevicePicker {
 
   private void open() {
     content = activity.getLayoutInflater().inflate(R.layout.sheet_device_videos, null);
+    ((TextView) content.findViewById(R.id.device_title)).setText(title);
     RecyclerView list = content.findViewById(R.id.device_list);
     list.setLayoutManager(new LinearLayoutManager(activity));
     list.setAdapter(adapter);
     var dialog = UiSheets.show(activity, content, true);
     content.findViewById(R.id.device_close).setOnClickListener(v -> dialog.dismiss());
+    if (files == null) content.findViewById(R.id.device_files).setVisibility(View.GONE);
     content.findViewById(R.id.device_files).setOnClickListener(v -> {
       dialog.dismiss();
       files.run();
@@ -209,7 +227,7 @@ final class DevicePicker {
   private void renderButtons() {
     TextView add = content.findViewById(R.id.device_add);
     add.setEnabled(!chosen.isEmpty());
-    add.setText(chosen.isEmpty() ? "추가" : chosen.size() + "개 추가");
+    add.setText(chosen.isEmpty() ? action : chosen.size() + "개 " + action);
     boolean every = !shown.isEmpty();
     for (JSONObject r : shown) if (!added(r) && !chosen.contains(r.optString("uri"))) every = false;
     ((TextView) content.findViewById(R.id.device_select_all)).setText(every ? "선택 해제" : "전체 선택");

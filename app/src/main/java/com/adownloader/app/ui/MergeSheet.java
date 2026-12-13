@@ -213,7 +213,7 @@ public final class MergeSheet {
     if (plan.refused) text.append("병합할 수 없음: ").append(TaskText.mergeCode(plan.refusal) == null ? plan.refusal : TaskText.mergeCode(plan.refusal));
     else if (plan.method == MergePlanner.Method.STREAM_COPY) text.append("무손실 병합 (재인코딩 없음 · 원본 화질과 음질 그대로)");
     else if (plan.method == MergePlanner.Method.JOIN)
-      text.append("단순 이어붙이기 (재인코딩 없음 · 영상마다 원래 크기와 화질 그대로)\n플레이어에 따라 화면 크기가 바뀌는 지점에서 잠깐 어색하거나 크기가 첫 영상에 맞춰질 수 있습니다");
+      text.append("단순 이어붙이기 (재인코딩 없음 · 영상마다 원래 크기와 화질 그대로)\n플레이어에 따라 화면 크기가 바뀌는 지점에서 잠깐 어색하거나 크기가 첫 영상에 맞춰질 수 있습니다\n삼성 동영상 플레이어 등 일부 플레이어는 이 파일을 열지 못할 수 있어, 원본 삭제를 켜도 원본은 지우지 않습니다");
     else {
       text.append("호환성 병합 (재인코딩) · ")
           .append(plan.width).append("×").append(plan.height)

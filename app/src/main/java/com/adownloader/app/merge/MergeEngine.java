@@ -235,7 +235,12 @@ public final class MergeEngine {
       report.put("outputBytes", result.bytes).put("outputDurationMs", result.durationMs);
 
       // 7. Optional: remove the originals, only now that the result is verified and published.
-      if (request.deleteSources) {
+      if (request.deleteSources && plan.method == MergePlanner.Method.JOIN) {
+        // A plain join plays on Android's own player but not on every player: the originals stay.
+        report.put("sourcesKept", "JOIN_MAY_NOT_PLAY_EVERYWHERE");
+        result.keptSources = request.inputs.size();
+        report.put("deletedSources", 0).put("keptSources", result.keptSources);
+      } else if (request.deleteSources) {
         begin(MergeException.Stage.DELETE_SOURCES, listener, "원본 정리 중", 98);
         for (Uri source : request.inputs) {
           if (deleteSource(source)) result.deletedSources++;
