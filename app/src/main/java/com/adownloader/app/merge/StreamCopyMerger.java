@@ -81,7 +81,7 @@ final class StreamCopyMerger {
       int videoOut = -1, audioOut = -1;
       MediaExtractor probe = new MediaExtractor();
       try {
-        probe.setDataSource(context, inputs.get(0), null);
+        open(context, probe, inputs.get(0));
         int[] tracks = tracks(probe);
         MediaFormat video = probe.getTrackFormat(tracks[0]);
         // Rotation goes in the track header once (orientation hint), not also in the format.
@@ -109,7 +109,7 @@ final class StreamCopyMerger {
         ClipInfo clip = clips.get(i);
         MediaExtractor extractor = new MediaExtractor();
         try {
-          extractor.setDataSource(context, inputs.get(i), null);
+          open(context, extractor, inputs.get(i));
           int[] tracks = tracks(extractor);
           int videoIn = tracks[0], audioIn = audioOut >= 0 ? tracks[1] : -1;
           if (videoIn < 0 || (audioOut >= 0 && audioIn < 0))
@@ -340,5 +340,33 @@ final class StreamCopyMerger {
       else if (mime.startsWith("audio/") && audio < 0) audio = t;
     }
     return new int[] {video, audio};
+  }
+
+  /**
+   * Opens a clip for reading. Right after a re-encode attempt the provider can refuse a new reader
+   * for a moment ("Failed to instantiate extractor"), so this tries the address, then an open file
+   * descriptor, a few times before giving up.
+   */
+  static void open(Context context, MediaExtractor extractor, Uri uri) throws Exception {
+    Exception last = null;
+    for (int attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0) Thread.sleep(500L * attempt);
+      try {
+        extractor.setDataSource(context, uri, null);
+        return;
+      } catch (java.io.IOException | RuntimeException byAddress) {
+        last = byAddress;
+      }
+      try (android.content.res.AssetFileDescriptor fd = context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
+        if (fd != null) {
+          if (fd.getDeclaredLength() < 0) extractor.setDataSource(fd.getFileDescriptor());
+          else extractor.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getDeclaredLength());
+          return;
+        }
+      } catch (java.io.IOException | RuntimeException byDescriptor) {
+        last = byDescriptor;
+      }
+    }
+    throw last;
   }
 }

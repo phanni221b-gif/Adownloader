@@ -35,6 +35,24 @@ public class MergeWorkspaceTest {
   }
 
   @Test
+  public void deviceListSortsByTheRememberedKey() throws Exception {
+    List<JSONObject> rows =
+        new ArrayList<>(
+            Arrays.asList(
+                new JSONObject().put("name", "part 10.mp4").put("time", 1).put("bytes", 5).put("duration", 9),
+                new JSONObject().put("name", "part 2.mp4").put("time", 3).put("bytes", 7).put("duration", 1),
+                new JSONObject().put("name", "part 1.mp4").put("time", 2).put("bytes", 1).put("duration", 4)));
+    rows.sort(DevicePicker.order("name_asc"));
+    assertEquals("part 1.mp4", rows.get(0).getString("name"));
+    assertEquals("part 10.mp4", rows.get(2).getString("name"));
+    rows.sort(DevicePicker.order("date_desc"));
+    assertEquals("part 2.mp4", rows.get(0).getString("name"));
+    rows.sort(DevicePicker.order("length_desc"));
+    assertEquals("part 10.mp4", rows.get(0).getString("name"));
+    assertEquals(0, DevicePicker.sortIndex("unknown"));
+  }
+
+  @Test
   public void savedVideosKeepTheirOrderAndAreAddedOnce() throws Exception {
     Context context = ApplicationProvider.getApplicationContext();
     List<JSONObject> rows =

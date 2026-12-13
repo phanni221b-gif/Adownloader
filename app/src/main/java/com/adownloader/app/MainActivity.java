@@ -51,6 +51,8 @@ public final class MainActivity extends AppCompatActivity
   private com.adownloader.app.batch.PageResolver pageResolver;
   private androidx.activity.result.ActivityResultLauncher<String[]> importLauncher;
   private androidx.activity.result.ActivityResultLauncher<Uri> folderLauncher;
+  private androidx.activity.result.ActivityResultLauncher<String[]> videoAccessLauncher;
+  private Runnable videoAccessGranted, videoAccessDenied;
   private java.util.function.Consumer<Uri> folderCallback;
 
   @Override
@@ -91,6 +93,14 @@ public final class MainActivity extends AppCompatActivity
                   // Usable for this session; a later merge to it may need the folder chosen again.
                 }
               if (callback != null) callback.accept(uri);
+            });
+    videoAccessLauncher =
+        registerForActivityResult(
+            new androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
+            result -> {
+              Runnable next = hasVideoAccess() ? videoAccessGranted : videoAccessDenied;
+              videoAccessGranted = videoAccessDenied = null;
+              if (next != null && !isDestroyed()) next.run();
             });
     getWindow().setDecorFitsSystemWindows(false);
     geckoView = new GeckoView(this);
@@ -568,6 +578,37 @@ public final class MainActivity extends AppCompatActivity
       importLauncher.launch(new String[] {"video/*"});
     } catch (RuntimeException unavailable) {
       notice("파일 선택 화면을 열 수 없습니다.");
+    }
+  }
+
+  /** Whether the device's videos can be listed (all of them, or those the user allowed). */
+  public boolean hasVideoAccess() {
+    if (Build.VERSION.SDK_INT >= 34
+        && checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED)
+      return true;
+    String full = Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_VIDEO : Manifest.permission.READ_EXTERNAL_STORAGE;
+    return checkSelfPermission(full) == PackageManager.PERMISSION_GRANTED;
+  }
+
+  /** Asks for video access when needed; then runs {@code granted} or {@code denied}. */
+  public void requestVideoAccess(Runnable granted, Runnable denied) {
+    if (hasVideoAccess()) {
+      granted.run();
+      return;
+    }
+    videoAccessGranted = granted;
+    videoAccessDenied = denied;
+    String[] ask =
+        Build.VERSION.SDK_INT >= 34
+            ? new String[] {Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED}
+            : Build.VERSION.SDK_INT >= 33
+                ? new String[] {Manifest.permission.READ_MEDIA_VIDEO}
+                : new String[] {Manifest.permission.READ_EXTERNAL_STORAGE};
+    try {
+      videoAccessLauncher.launch(ask);
+    } catch (RuntimeException unavailable) {
+      videoAccessGranted = videoAccessDenied = null;
+      denied.run();
     }
   }
 

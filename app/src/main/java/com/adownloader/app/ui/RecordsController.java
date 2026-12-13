@@ -48,6 +48,8 @@ public final class RecordsController {
   private List<com.adownloader.app.tasks.TaskStore.Task> allTasks = new ArrayList<>();
   // The merge workspace, in the user's order.
   private List<JSONObject> workspace = new ArrayList<>();
+  // Checked workspace videos (by MergeWorkspace.key): the next merge group.
+  private final LinkedHashSet<String> picked = new LinkedHashSet<>();
   private volatile boolean disposed;
   private boolean loading, pendingRefresh;
   private final ConcurrentMap<String, CancellationSignal> thumbnailRequests =
@@ -239,6 +241,9 @@ public final class RecordsController {
                 allTasks = taskRows;
                 ownedVideos = videos;
                 workspace = chosen;
+                Set<String> present = new HashSet<>();
+                for (JSONObject r : chosen) present.add(MergeWorkspace.key(r.optString("uri")));
+                picked.retainAll(present);
                 loading = false;
                 render();
                 downloadRefresh.setRefreshing(false);
@@ -905,13 +910,23 @@ public final class RecordsController {
       List<String> detail = new ArrayList<>();
       if (row.optLong("height") > 0) detail.add(row.optLong("height") + "p");
       if (row.optLong("bytes") > 0) detail.add(DownloadHistory.size(activity, row.optLong("bytes")));
-      detail.add(row.optBoolean("imported") ? "기기에서 불러옴" : "받은 영상");
+      detail.add(row.optBoolean("imported") || "device".equals(row.optString("origin")) ? "기기 영상" : "받은 영상");
       holder.detail.setText(android.text.TextUtils.join(" · ", detail));
       holder.duration.setText(
           row.optLong("duration") > 0 ? DownloadHistory.duration(row.optLong("duration")) : "");
       holder.duration.setVisibility(row.optLong("duration") > 0 ? View.VISIBLE : View.GONE);
       thumbnail(holder.image, row);
-      String uri = row.optString("uri");
+      String uri = row.optString("uri"), key = MergeWorkspace.key(uri);
+      boolean on = picked.contains(key);
+      holder.check.setOnCheckedChangeListener(null);
+      holder.check.setChecked(on);
+      holder.check.setContentDescription((position + 1) + "번 " + (on ? "선택됨" : "선택 안 됨"));
+      holder.check.setOnCheckedChangeListener(
+          (button, checked) -> {
+            if (checked) picked.add(key);
+            else picked.remove(key);
+            renderWorkspace();
+          });
       holder.itemView.setContentDescription((position + 1) + "번 " + row.optString("name") + " 재생");
       holder.itemView.setOnClickListener(v -> MediaOpener.open(activity, uri, row.optString("mime")));
       holder.remove.setOnClickListener(
@@ -934,6 +949,15 @@ public final class RecordsController {
   private void bindLibraryActions() {
     activity.findViewById(R.id.library_import).setOnClickListener(this::addMenu);
     activity.findViewById(R.id.library_merge).setOnClickListener(v -> mergeWorkspace());
+    activity
+        .findViewById(R.id.library_select_all)
+        .setOnClickListener(
+            v -> {
+              if (picked.size() == workspace.size()) picked.clear();
+              else for (JSONObject r : workspace) picked.add(MergeWorkspace.key(r.optString("uri")));
+              libraryAdapter.notifyDataSetChanged();
+              renderWorkspace();
+            });
     activity
         .findViewById(R.id.library_clear)
         .setOnClickListener(
@@ -993,10 +1017,40 @@ public final class RecordsController {
     menu.setOnMenuItemClickListener(
         item -> {
           if (item.getItemId() == 1) pickSaved();
-          else ((com.adownloader.app.MainActivity) activity).importVideos();
+          else pickDevice();
           return true;
         });
     menu.show();
+  }
+
+  /** The app's own list of the device's videos (asks for video access first). */
+  private void pickDevice() {
+    com.adownloader.app.MainActivity main = (com.adownloader.app.MainActivity) activity;
+    main.requestVideoAccess(
+        () -> {
+          Set<String> added = new HashSet<>();
+          for (JSONObject r : workspace) added.add(MergeWorkspace.key(r.optString("uri")));
+          DevicePicker.show(
+              activity,
+              io,
+              this::thumbnail,
+              added,
+              rows ->
+                  io.execute(
+                      () -> {
+                        int count = MergeWorkspace.addSaved(activity, rows);
+                        this.main.post(
+                            () -> {
+                              toast("영상 " + count + "개를 작업 공간에 추가했습니다.");
+                              refresh(false);
+                            });
+                      }),
+              main::importVideos);
+        },
+        () -> {
+          toast("영상 접근을 허용하지 않아 파일 앱으로 엽니다.");
+          main.importVideos();
+        });
   }
 
   private void renderWorkspace() {
@@ -1005,13 +1059,23 @@ public final class RecordsController {
     ((TextView) activity.findViewById(R.id.library_summary))
         .setText(
             workspace.isEmpty()
-                ? "합칠 영상을 추가하고 순서를 정하세요"
+                ? "합칠 영상을 추가하고, 체크해서 묶음을 고르세요"
                 : workspace.size()
                     + "개"
                     + (total > 0 ? " · 총 " + DownloadHistory.duration(total) : "")
-                    + " · 끌어서 순서 변경");
-    activity.findViewById(R.id.library_merge).setEnabled(workspace.size() >= 2);
+                    + (picked.isEmpty() ? " · 체크해서 묶음 선택" : " · " + picked.size() + "개 선택"));
+    TextView merge = activity.findViewById(R.id.library_merge);
+    if (picked.isEmpty()) {
+      merge.setText(workspace.size() >= 2 ? "전체 " + workspace.size() + "개 병합" : "병합하기");
+      merge.setEnabled(workspace.size() >= 2);
+    } else {
+      merge.setText(picked.size() >= 2 ? "선택한 " + picked.size() + "개 병합" : "2개 이상 선택하세요");
+      merge.setEnabled(picked.size() >= 2);
+    }
     activity.findViewById(R.id.library_clear).setVisibility(workspace.isEmpty() ? View.GONE : View.VISIBLE);
+    TextView all = activity.findViewById(R.id.library_select_all);
+    all.setVisibility(workspace.size() >= 2 ? View.VISIBLE : View.GONE);
+    all.setText(!workspace.isEmpty() && picked.size() == workspace.size() ? "선택 해제" : "전체 선택");
   }
 
   /** The same file saved again gets " (1)" and the like; those are listed together. */
@@ -1119,7 +1183,9 @@ public final class RecordsController {
   }
 
   private void mergeWorkspace() {
-    List<JSONObject> rows = new ArrayList<>(workspace);
+    List<JSONObject> rows = new ArrayList<>();
+    for (JSONObject r : workspace)
+      if (picked.isEmpty() || picked.contains(MergeWorkspace.key(r.optString("uri")))) rows.add(r);
     if (rows.size() < 2) return;
     List<MergeSheet.Clip> clips = new ArrayList<>();
     // The workspace order is the merge order (the sheet can still re-sort).
@@ -1131,31 +1197,30 @@ public final class RecordsController {
         ((com.adownloader.app.MainActivity) activity)::pickFolder,
         this::toast,
         merged ->
-            UiSheets.action(
-                activity,
-                R.drawable.ic_media,
-                "작업 공간을 비울까요?",
-                "병합을 시작했습니다. 다운로드 탭에서 진행 상황을 볼 수 있습니다.\n합친 영상 " + merged.size() + "개를 작업 공간에서 뺄까요? 파일은 그대로 둡니다.",
-                "그대로 두기",
-                "비우기",
-                () ->
-                    io.execute(
-                        () -> {
-                          MergeWorkspace.remove(activity, merged);
-                          main.post(() -> refresh(false));
-                        }),
-                null,
-                null));
+            // This group goes on in the downloads tab; it leaves the workspace so the next group
+            // can be picked right away (the files stay).
+            io.execute(
+                () -> {
+                  MergeWorkspace.remove(activity, merged);
+                  main.post(
+                      () -> {
+                        for (String uri : merged) picked.remove(MergeWorkspace.key(uri));
+                        toast("영상 " + merged.size() + "개 병합을 시작했습니다. 진행은 다운로드 탭에서 볼 수 있고, 이 영상들은 작업 공간에서 뺐습니다.");
+                        refresh(false);
+                      });
+                }));
   }
 
   private static final class LibraryHolder extends RecyclerView.ViewHolder {
     final ImageView image;
     final TextView number, title, detail, duration;
     final View remove, handle;
+    final CheckBox check;
 
     LibraryHolder(View view) {
       super(view);
       number = view.findViewById(R.id.library_number);
+      check = view.findViewById(R.id.library_check);
       remove = view.findViewById(R.id.library_remove);
       handle = view.findViewById(R.id.library_handle);
       image = view.findViewById(R.id.library_thumbnail);

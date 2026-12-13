@@ -67,7 +67,19 @@ final class TranscodeMerger {
     for (int m = 0; m < modes.length; m++) {
       Composition composition = new Composition.Builder(sequence).setHdrMode(modes[m]).build();
       try {
-        JSONObject facts = export(context, composition, output, control, listener);
+        JSONObject facts;
+        try {
+          facts = export(context, composition, output, control, listener, MUXER_WAIT_MS);
+        } catch (MergeException stalled) {
+          if (!stalled.code.contains("MUXING_TIMEOUT")) throw stalled;
+          // Nothing reached the writer in time: usually the device's codecs were busy starting up
+          // (another app or a playing page holding them). Once more, waiting much longer.
+          attempts.put(new JSONObject().put("hdrMode", hdrModeName(modes[m])).put("result", stalled.code));
+          //noinspection ResultOfMethodCallIgnored
+          output.delete();
+          control.check();
+          facts = export(context, composition, output, control, listener, MUXER_WAIT_RETRY_MS);
+        }
         attempts.put(new JSONObject().put("hdrMode", hdrModeName(modes[m])).put("result", "OK"));
         return facts.put("hdrClips", hdrClips).put("hdrMode", hdrModeName(modes[m])).put("hdrAttempts", attempts);
       } catch (MergeException failed) {
@@ -96,6 +108,9 @@ final class TranscodeMerger {
     }
     throw new IllegalStateException("unreachable");
   }
+
+  /** How long the export may go without writing a sample (media3's own default is 10 s). */
+  static final long MUXER_WAIT_MS = 30_000, MUXER_WAIT_RETRY_MS = 120_000;
 
   static boolean hdr(ClipInfo clip) {
     return clip.pixelFormat != null && clip.pixelFormat.contains("HDR");
@@ -144,7 +159,7 @@ final class TranscodeMerger {
   }
 
   private static JSONObject export(
-      Context context, Composition composition, File output, TransferControl control, Listener listener)
+      Context context, Composition composition, File output, TransferControl control, Listener listener, long muxerWaitMs)
       throws Exception {
     HandlerThread thread = new HandlerThread("merge-transcode");
     thread.start();
@@ -163,6 +178,7 @@ final class TranscodeMerger {
                       .setVideoMimeType(MimeTypes.VIDEO_H264)
                       .setAudioMimeType(MimeTypes.AUDIO_AAC)
                       .setMuxerFactory(new InAppMp4Muxer.Factory())
+                      .setMaxDelayBetweenMuxerSamplesMs(muxerWaitMs)
                       .addListener(
                           new Transformer.Listener() {
                             @Override

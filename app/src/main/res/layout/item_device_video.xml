@@ -1,0 +1,11 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingVertical="6dp" android:paddingHorizontal="8dp" android:background="?attr/selectableItemBackground">
+    <CheckBox android:id="@+id/device_check" android:layout_width="48dp" android:layout_height="48dp" android:clickable="false" android:focusable="false" />
+    <FrameLayout android:layout_width="96dp" android:layout_height="54dp" android:layout_marginStart="4dp">
+        <ImageView android:id="@+id/device_thumbnail" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/bg_thumb" android:clipToOutline="true" android:src="@drawable/ic_media" android:scaleType="centerCrop" android:importantForAccessibility="no" />
+        <TextView android:id="@+id/device_duration" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|end" android:layout_margin="3dp" android:paddingHorizontal="4dp" android:background="#B3202027" android:textColor="#FFFFFF" android:textSize="10sp" />
+    </FrameLayout>
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="12dp" android:orientation="vertical">
+        <TextView android:id="@+id/device_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:maxLines="2" android:ellipsize="end" android:textColor="@color/ink" android:textSize="14sp" android:fontFamily="sans-serif-medium" />
+        <TextView android:id="@+id/device_info" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:maxLines="2" android:ellipsize="end" android:textAppearance="@style/UiBody" />
+    </LinearLayout>
+</LinearLayout>
