@@ -66,11 +66,11 @@ public final class MainActivity extends AppCompatActivity
               com.adownloader.app.tasks.TaskManager.get(this)
                   .execute(
                       () -> {
-                        int added = LibraryImports.importPicked(getApplicationContext(), uris);
+                        int added = com.adownloader.app.ui.MergeWorkspace.addPicked(getApplicationContext(), uris);
                         runOnUiThread(
                             () -> {
                               if (isDestroyed()) return;
-                              notice(added > 0 ? "영상 " + added + "개를 내 영상에 추가했습니다." : "이미 추가된 영상입니다.");
+                              notice(added > 0 ? "영상 " + added + "개를 작업 공간에 추가했습니다." : "이미 추가된 영상입니다.");
                               if (records != null) records.refresh(true);
                             });
                       });
@@ -562,7 +562,7 @@ public final class MainActivity extends AppCompatActivity
     BatchSheet.show(this, title == null || title.isBlank() ? "일괄 다운로드" : title, sources, this::notice);
   }
 
-  /** My Videos → import local videos (system picker; read permission is persisted). */
+  /** Merge workspace → add videos from the device (system picker; read permission is persisted). */
   public void importVideos() {
     try {
       importLauncher.launch(new String[] {"video/*"});

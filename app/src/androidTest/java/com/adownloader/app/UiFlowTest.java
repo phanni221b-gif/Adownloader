@@ -295,6 +295,8 @@ public class UiFlowTest {
     Thread.sleep(500);
     snapshot("phone-light-downloads");
     assertTrue(device.hasObject(By.textContains(completed.optString("name"))));
+    // The merge tab lists only what the user put there.
+    assertEquals(1, com.adownloader.app.ui.MergeWorkspace.addSaved(context, java.util.Collections.singletonList(completed)));
     tab("nav_library");
     Thread.sleep(500);
     snapshot("phone-light-library");

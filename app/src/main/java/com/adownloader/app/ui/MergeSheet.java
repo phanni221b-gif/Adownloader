@@ -16,7 +16,7 @@ import java.util.concurrent.*;
 import org.json.JSONObject;
 
 /**
- * Merge setup for videos chosen in My Videos: the order (drag, or sort by natural file name, date or
+ * Merge setup for the videos in the merge workspace: the order (drag, or sort by natural file name, date or
  * length), each clip's length and the total, the method the inputs allow (analysed on the device,
  * offline) with the estimated size, the mode, the result name, where to save it and whether the
  * originals are removed after the result is verified.
@@ -48,6 +48,7 @@ public final class MergeSheet {
   private final List<Clip> clips;
   private final FolderPicker picker;
   private final java.util.function.Consumer<String> notice;
+  private final java.util.function.Consumer<List<String>> started;
   private final ExecutorService io = Executors.newSingleThreadExecutor();
   private MergePlanner.Mode mode = MergePlanner.Mode.AUTO;
   private String relativePath = FOLDERS[0];
@@ -58,15 +59,31 @@ public final class MergeSheet {
   private boolean analyzed;
   private final Adapter adapter = new Adapter();
 
-  private MergeSheet(Activity activity, List<Clip> clips, FolderPicker picker, java.util.function.Consumer<String> notice) {
+  private MergeSheet(
+      Activity activity,
+      List<Clip> clips,
+      FolderPicker picker,
+      java.util.function.Consumer<String> notice,
+      java.util.function.Consumer<List<String>> started) {
     this.activity = activity;
     this.clips = new ArrayList<>(clips);
     this.picker = picker;
     this.notice = notice;
+    this.started = started;
   }
 
   public static void show(Activity activity, List<Clip> clips, FolderPicker picker, java.util.function.Consumer<String> notice) {
-    new MergeSheet(activity, clips, picker, notice).open();
+    show(activity, clips, picker, notice, null);
+  }
+
+  /** As above; {@code started} gets the merged videos' addresses once the merge has started. */
+  public static void show(
+      Activity activity,
+      List<Clip> clips,
+      FolderPicker picker,
+      java.util.function.Consumer<String> notice,
+      java.util.function.Consumer<List<String>> started) {
+    new MergeSheet(activity, clips, picker, notice, started).open();
   }
 
   private void open() {
@@ -273,7 +290,16 @@ public final class MergeSheet {
             settings.optString("name"),
             sources,
             settings,
-            id -> notice.accept(id > 0 ? "영상 " + clips.size() + "개 병합을 시작했습니다. 다운로드 탭에서 진행 상황을 볼 수 있습니다." : "병합을 시작하지 못했습니다."));
+            id -> {
+              if (id > 0 && started != null) {
+                List<String> merged = new ArrayList<>();
+                for (Clip c : clips) merged.add(c.uri.toString());
+                activity.runOnUiThread(
+                    () -> {
+                      if (!activity.isFinishing() && !activity.isDestroyed()) started.accept(merged);
+                    });
+              } else notice.accept(id > 0 ? "영상 " + clips.size() + "개 병합을 시작했습니다. 다운로드 탭에서 진행 상황을 볼 수 있습니다." : "병합을 시작하지 못했습니다.");
+            });
   }
 
   private final class Adapter extends RecyclerView.Adapter<BatchSheet.Holder> {

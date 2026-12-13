@@ -63,6 +63,7 @@ public class FoldStressIntegrationTest {
           });
     instrumentation.waitForIdleSync();
     for (Uri uri : files) context.getContentResolver().delete(uri, null, null);
+    MergeWorkspace.clear(context);
     DownloadJobStore store = DownloadJobs.get(context).store;
     for (long id : jobs) {
       store.state(id, DownloadJobStore.State.CANCELED, "");
@@ -126,6 +127,10 @@ public class FoldStressIntegrationTest {
       values.put(MediaStore.MediaColumns.IS_PENDING, 0);
       context.getContentResolver().update(uri, values, null, null);
     }
+    // The merge tab lists only what the user put there: all 500 go into the workspace.
+    List<JSONObject> rows = new ArrayList<>();
+    for (Uri uri : files) rows.add(new JSONObject().put("uri", uri.toString()).put("mime", "video/mp4"));
+    MergeWorkspace.addSaved(context, rows);
     activity =
         (MainActivity)
             instrumentation.startActivitySync(
