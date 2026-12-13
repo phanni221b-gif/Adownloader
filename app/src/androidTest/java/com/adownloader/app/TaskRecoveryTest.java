@@ -108,9 +108,11 @@ public class TaskRecoveryTest {
     File work = new File(context.getFilesDir(), "merge-work/" + id);
     assertFalse("temporary files removed", work.exists() && Objects.requireNonNull(work.list()).length > 0);
     tasks.restartMerge(id);
+    // The report is written after the final state (in the merge's finally block), so wait for both.
     waitFor("restarted merge completes", 140_000, () -> {
-      String s = tasks.store.task(id).state;
-      return TaskManager.COMPLETED.equals(s) || TaskManager.FAILED.equals(s);
+      TaskStore.Task now = tasks.store.task(id);
+      boolean finished = TaskManager.COMPLETED.equals(now.state) || TaskManager.FAILED.equals(now.state);
+      return finished && now.report != null && now.report.has("integrity");
     });
     TaskStore.Task done = tasks.store.task(id);
     Log.i("Adownloader", "TASK_RECOVERY merge after restart state=" + done.state + " error=" + done.error + " report=" + done.report);
