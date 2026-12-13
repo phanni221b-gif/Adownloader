@@ -39,6 +39,7 @@ public class MergePlannerTest {
   @Test
   public void identicalClipsAreStreamCopiedInEveryMode() {
     for (MergePlanner.Mode mode : MergePlanner.Mode.values()) {
+      if (mode == MergePlanner.Mode.REPAIR) continue; // always re-encodes (one file, on purpose)
       MergePlanner.Plan plan = MergePlanner.plan(same(200), mode);
       assertFalse(plan.refused);
       assertEquals(MergePlanner.Method.STREAM_COPY, plan.method);
@@ -188,10 +189,10 @@ public class MergePlannerTest {
     assertFalse(join.refused);
     assertEquals(MergePlanner.Method.JOIN, join.method);
     assertTrue(join.joinBlockers.isEmpty());
-    // Automatic still re-encodes, and may fall back to the plain join.
+    // Automatic still re-encodes, and no longer falls back to the plain join.
     MergePlanner.Plan auto = MergePlanner.plan(clips, MergePlanner.Mode.AUTO);
     assertEquals(MergePlanner.Method.TRANSCODE, auto.method);
-    assertTrue(auto.joinFallback);
+    assertFalse(auto.joinFallback);
     // Identical clips: a plain join is just a lossless join.
     assertEquals(MergePlanner.Method.STREAM_COPY, MergePlanner.plan(same(3), MergePlanner.Mode.JOIN).method);
   }
