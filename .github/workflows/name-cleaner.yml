@@ -1,0 +1,46 @@
+name: Name cleaner tool APK
+# Small standalone helper app (tools/name-cleaner) that strips the leading site name from saved
+# video file names. Published as a prerelease so it never becomes the "latest" Adownloader release.
+on:
+  push:
+    paths:
+      - 'tools/name-cleaner/**'
+      - '.github/workflows/name-cleaner.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: name-cleaner
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '13114758'
+          packages: 'platform-tools build-tools;36.0.0 platforms;android-37.2'
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Build APK
+        run: gradle -p tools/name-cleaner :app:assembleDebug --stacktrace
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp tools/name-cleaner/app/build/outputs/apk/debug/app-debug.apk NameCleaner.apk
+          TAG=name-cleaner-v1
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" NameCleaner.apk --clobber
+          else
+            gh release create "$TAG" NameCleaner.apk --prerelease --target "$GITHUB_SHA" \
+              --title "파일 이름 정리 도구 v1" \
+              --notes "Adownloader로 저장한 영상 파일 이름 앞의 사이트명(예: \"네이버카페 - \")을 한 번에 지우는 임시 도구입니다. 폴더 선택 → 미리보기 확인 → 이름 바꾸기. 같은 이름이 있으면 \" (2)\"가 붙습니다."
+          fi
