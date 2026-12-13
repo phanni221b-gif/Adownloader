@@ -2,16 +2,19 @@ package com.adownloader.namecleaner;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.DocumentsContract;
+import android.media.MediaScannerConnection;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.SparseBooleanArray;
@@ -26,26 +29,27 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.File;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
-  private static final int PICK_FOLDER = 1;
-  private static final String PREF_TREE = "tree";
+  private static final String PREF_FOLDER = "folder";
+  private static final String DEFAULT_FOLDER = "Movies/Adownloader";
 
   private final ExecutorService io = Executors.newSingleThreadExecutor();
   private final Handler main = new Handler(Looper.getMainLooper());
 
-  private Uri tree;
+  private File dir;
+  private boolean askedPermission;
   private final List<String> names = new ArrayList<>();
-  private final Map<String, String> docIds = new HashMap<>();
   private List<NamePlan.Item> plan = new ArrayList<>();
 
-  private TextView folderText;
+  private EditText folderInput;
+  private Button permissionButton;
   private TextView summary;
   private RadioButton autoMode;
   private EditText prefixInput;
@@ -56,10 +60,32 @@ public class MainActivity extends Activity {
   protected void onCreate(Bundle state) {
     super.onCreate(state);
     buildUi();
-    String saved = getPreferences(MODE_PRIVATE).getString(PREF_TREE, null);
-    if (saved != null) {
-      tree = Uri.parse(saved);
-      load();
+  }
+
+  @Override
+  protected void onResume() {
+    super.onResume();
+    if (Environment.isExternalStorageManager()) {
+      permissionButton.setVisibility(View.GONE);
+      if (dir == null) load();
+    } else {
+      permissionButton.setVisibility(View.VISIBLE);
+      summary.setText("처음 한 번만 '모든 파일 접근'을 허용해 주세요.");
+      if (!askedPermission) {
+        askedPermission = true;
+        requestAllFiles();
+      }
+    }
+  }
+
+  private void requestAllFiles() {
+    try {
+      startActivity(
+          new Intent(
+              Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+              Uri.parse("package:" + getPackageName())));
+    } catch (Exception e) {
+      startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
     }
   }
 
@@ -84,14 +110,25 @@ public class MainActivity extends Activity {
     title.setTextSize(20);
     root.addView(title);
 
-    Button pick = new Button(this);
-    pick.setText("폴더 선택");
-    pick.setOnClickListener(v -> pickFolder());
-    root.addView(pick);
+    permissionButton = new Button(this);
+    permissionButton.setText("모든 파일 접근 허용하기");
+    permissionButton.setOnClickListener(v -> requestAllFiles());
+    permissionButton.setVisibility(View.GONE);
+    root.addView(permissionButton);
 
-    folderText = new TextView(this);
-    folderText.setText("영상이 있는 폴더를 고르세요 (예: Movies/Adownloader)");
-    root.addView(folderText);
+    LinearLayout folderRow = new LinearLayout(this);
+    folderRow.setOrientation(LinearLayout.HORIZONTAL);
+    folderInput = new EditText(this);
+    folderInput.setSingleLine(true);
+    folderInput.setHint("폴더 (내장 저장공간 기준)");
+    folderInput.setText(getPreferences(MODE_PRIVATE).getString(PREF_FOLDER, DEFAULT_FOLDER));
+    folderRow.addView(
+        folderInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+    Button open = new Button(this);
+    open.setText("불러오기");
+    open.setOnClickListener(v -> load());
+    folderRow.addView(open);
+    root.addView(folderRow);
 
     RadioGroup modes = new RadioGroup(this);
     autoMode = new RadioButton(this);
@@ -99,14 +136,14 @@ public class MainActivity extends Activity {
     autoMode.setText("자동: 처음 나오는 \" - \" 앞부분 지우기");
     RadioButton custom = new RadioButton(this);
     custom.setId(View.generateViewId());
-    custom.setText("직접 입력한 앞부분만 지우기");
+    custom.setText("직접 입력한 글자 지우기 (위치 상관없이)");
     modes.addView(autoMode);
     modes.addView(custom);
     autoMode.setChecked(true);
     root.addView(modes);
 
     prefixInput = new EditText(this);
-    prefixInput.setHint("예: 네이버카페 - ");
+    prefixInput.setHint("지울 글자, 예: 네이버카페 - ");
     prefixInput.setSingleLine(true);
     prefixInput.setEnabled(false);
     root.addView(prefixInput);
@@ -147,85 +184,31 @@ public class MainActivity extends Activity {
     setContentView(root);
   }
 
-  private void pickFolder() {
-    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-    i.addFlags(
-        Intent.FLAG_GRANT_READ_URI_PERMISSION
-            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-    // Start in Movies/Adownloader, where Adownloader saves videos.
-    i.putExtra(
-        DocumentsContract.EXTRA_INITIAL_URI,
-        DocumentsContract.buildDocumentUri(
-            "com.android.externalstorage.documents", "primary:Movies/Adownloader"));
-    startActivityForResult(i, PICK_FOLDER);
-  }
-
-  @Override
-  protected void onActivityResult(int request, int result, Intent data) {
-    super.onActivityResult(request, result, data);
-    if (request != PICK_FOLDER || result != RESULT_OK || data == null || data.getData() == null)
-      return;
-    tree = data.getData();
-    try {
-      getContentResolver()
-          .takePersistableUriPermission(
-              tree,
-              Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-      SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
-      e.putString(PREF_TREE, tree.toString()).apply();
-    } catch (SecurityException ignored) {
-      // Still usable for this session.
-    }
-    load();
-  }
-
   private void load() {
-    Uri t = tree;
-    folderText.setText("폴더: " + Uri.decode(t.getLastPathSegment()));
+    if (!Environment.isExternalStorageManager()) return;
+    String rel = folderInput.getText().toString().trim().replaceAll("^/+|/+$", "");
+    getPreferences(MODE_PRIVATE).edit().putString(PREF_FOLDER, rel).apply();
+    File d = new File(Environment.getExternalStorageDirectory(), rel);
+    dir = d;
     summary.setText("파일 목록을 읽는 중…");
     io.execute(
         () -> {
           List<String> found = new ArrayList<>();
-          Map<String, String> ids = new HashMap<>();
-          String error = null;
-          try {
-            Uri children =
-                DocumentsContract.buildChildDocumentsUriUsingTree(
-                    t, DocumentsContract.getTreeDocumentId(t));
-            try (Cursor c =
-                getContentResolver()
-                    .query(
-                        children,
-                        new String[] {
-                          DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                          DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                          DocumentsContract.Document.COLUMN_MIME_TYPE
-                        },
-                        null,
-                        null,
-                        null)) {
-              while (c != null && c.moveToNext()) {
-                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2))) continue;
-                String name = c.getString(1);
-                if (name == null) continue;
-                found.add(name);
-                ids.put(name, c.getString(0));
-              }
+          File[] files = d.listFiles();
+          if (files != null) {
+            for (File f : files) {
+              // Skip folders and hidden files such as MediaStore's ".pending-" placeholders.
+              if (f.isFile() && !f.getName().startsWith(".")) found.add(f.getName());
             }
-          } catch (Exception e) {
-            error = e.getMessage();
           }
           found.sort(String.CASE_INSENSITIVE_ORDER);
-          String err = error;
           main.post(
               () -> {
+                if (dir != d) return;
                 names.clear();
                 names.addAll(found);
-                docIds.clear();
-                docIds.putAll(ids);
-                if (err != null) {
-                  summary.setText("폴더를 읽지 못했습니다. 다시 선택해 주세요.\n" + err);
+                if (files == null) {
+                  summary.setText("폴더를 찾지 못했습니다: " + d.getPath());
                   plan = new ArrayList<>();
                   showPlan();
                 } else {
@@ -241,12 +224,12 @@ public class MainActivity extends Activity {
   }
 
   private void refreshPlan() {
-    if (tree == null) return;
+    if (dir == null) return;
     String custom = customPrefix();
     if (custom != null && custom.isEmpty()) {
       plan = new ArrayList<>();
       showPlan();
-      summary.setText("지울 앞부분을 입력하세요. 파일 " + names.size() + "개");
+      summary.setText("지울 글자를 입력하세요. 파일 " + names.size() + "개");
       return;
     }
     plan = NamePlan.plan(names, custom);
@@ -302,22 +285,15 @@ public class MainActivity extends Activity {
   private void rename(List<NamePlan.Item> items) {
     renameButton.setEnabled(false);
     summary.setText("이름 바꾸는 중… 0/" + items.size());
-    Uri t = tree;
-    ContentResolver resolver = getContentResolver();
+    File d = dir;
     io.execute(
         () -> {
           int ok = 0;
           List<String> failed = new ArrayList<>();
           for (int i = 0; i < items.size(); i++) {
             NamePlan.Item it = items.get(i);
-            try {
-              String id = docIds.get(it.oldName);
-              Uri doc = DocumentsContract.buildDocumentUriUsingTree(t, id);
-              if (DocumentsContract.renameDocument(resolver, doc, it.newName) != null) ok++;
-              else failed.add(it.oldName);
-            } catch (Exception e) {
-              failed.add(it.oldName);
-            }
+            if (renameOne(new File(d, it.oldName), new File(d, it.newName))) ok++;
+            else failed.add(it.oldName);
             int done = i + 1;
             main.post(() -> summary.setText("이름 바꾸는 중… " + done + "/" + items.size()));
           }
@@ -336,6 +312,41 @@ public class MainActivity extends Activity {
                 load();
               });
         });
+  }
+
+  /**
+   * Renames through MediaStore first so the media row (and Adownloader's link to it) keeps its id;
+   * falls back to a plain file rename followed by a media scan.
+   */
+  private boolean renameOne(File from, File to) {
+    if (!from.isFile() || to.exists()) return false;
+    try {
+      Uri table = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
+      long id = -1;
+      try (android.database.Cursor c =
+          getContentResolver()
+              .query(
+                  table,
+                  new String[] {MediaStore.MediaColumns._ID},
+                  MediaStore.MediaColumns.DATA + "=?",
+                  new String[] {from.getAbsolutePath()},
+                  null)) {
+        if (c != null && c.moveToFirst()) id = c.getLong(0);
+      }
+      if (id >= 0) {
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, to.getName());
+        getContentResolver().update(ContentUris.withAppendedId(table, id), v, null, null);
+        if (to.isFile() && !from.exists()) return true;
+      }
+    } catch (Exception ignored) {
+      // Fall through to the file rename.
+    }
+    if (!from.exists() && to.isFile()) return true;
+    if (!from.renameTo(to)) return false;
+    MediaScannerConnection.scanFile(
+        this, new String[] {from.getAbsolutePath(), to.getAbsolutePath()}, null, null);
+    return true;
   }
 
   @Override

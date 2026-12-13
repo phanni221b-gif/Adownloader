@@ -23,24 +23,36 @@ final class NamePlan {
     return name.substring(0, at + SEPARATOR.length());
   }
 
-  /** The head to remove from this name (auto or custom), or null when it should not change. */
-  static String head(String name, String customPrefix) {
-    String head;
-    if (customPrefix == null || customPrefix.isEmpty()) {
-      head = autoPrefix(name);
-    } else {
-      head = name.startsWith(customPrefix) ? customPrefix : null;
-    }
+  /** The site-name head auto mode removes (with " - " and following spaces), or null. */
+  static String head(String name) {
+    String head = autoPrefix(name);
     if (head == null) return null;
     String rest = name.substring(head.length()).replaceFirst("^\\s+", "");
     if (rest.isEmpty() || rest.startsWith(".")) return null;
     return name.substring(0, name.length() - rest.length());
   }
 
-  /** New name with the prefix removed, or null when this file should not change. */
-  static String strip(String name, String customPrefix) {
-    String head = head(name, customPrefix);
-    return head == null ? null : name.substring(head.length());
+  /**
+   * New name, or null when this file should not change. Auto mode (custom null/empty) removes the
+   * leading site name; custom mode removes every occurrence of the typed text from the name
+   * (the extension is kept), then tidies doubled spaces and stray separators at the edges.
+   */
+  static String strip(String name, String custom) {
+    if (custom == null || custom.isEmpty()) {
+      String head = head(name);
+      return head == null ? null : name.substring(head.length());
+    }
+    int dot = name.lastIndexOf('.');
+    String base = dot > 0 ? name.substring(0, dot) : name;
+    String ext = dot > 0 ? name.substring(dot) : "";
+    if (!base.contains(custom)) return null;
+    String cleaned =
+        base.replace(custom, "")
+            .replaceAll("\\s{2,}", " ")
+            .replaceAll("^[\\s\\-_.]+|[\\s\\-_]+$", "");
+    if (cleaned.isEmpty()) return null;
+    String result = cleaned + ext;
+    return result.equals(name) ? null : result;
   }
 
   /** "a.mp4" -> "a (2).mp4" */
@@ -71,13 +83,16 @@ final class NamePlan {
     for (String n : names) taken.add(key(n));
     List<Item> out = new ArrayList<>();
     for (String old : names) {
-      String head = head(old, customPrefix);
-      if (head == null) continue;
-      String target = old.substring(head.length());
+      String target = strip(old, customPrefix);
+      if (target == null) continue;
       String candidate = target;
       for (int i = 2; taken.contains(key(candidate)); i++) candidate = numbered(target, i);
       taken.add(key(candidate));
-      out.add(new Item(old, head.replaceFirst("\\s*-\\s*$", "").trim(), candidate));
+      String site =
+          customPrefix == null || customPrefix.isEmpty()
+              ? head(old).replaceFirst("\\s*-\\s*$", "").trim()
+              : customPrefix.trim();
+      out.add(new Item(old, site, candidate));
     }
     return out;
   }

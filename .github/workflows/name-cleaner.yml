@@ -36,11 +36,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp tools/name-cleaner/app/build/outputs/apk/debug/app-debug.apk NameCleaner.apk
-          TAG=name-cleaner-v1
+          TAG=name-cleaner-v2
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" NameCleaner.apk --clobber
           else
             gh release create "$TAG" NameCleaner.apk --prerelease --target "$GITHUB_SHA" \
-              --title "파일 이름 정리 도구 v1" \
-              --notes "Adownloader로 저장한 영상 파일 이름 앞의 사이트명(예: \"네이버카페 - \")을 한 번에 지우는 임시 도구입니다. 폴더 선택 → 미리보기 확인 → 이름 바꾸기. 같은 이름이 있으면 \" (2)\"가 붙습니다."
+              --title "파일 이름 정리 도구 v2" \
+              --notes "Adownloader로 저장한 영상 파일 이름 앞의 사이트명(예: \"네이버카페 - \")을 한 번에 지우는 임시 도구입니다. v2: 처음 한 번 '모든 파일 접근'만 허용하면 폴더 선택 없이 Movies/Adownloader를 바로 엽니다. 직접 입력한 글자는 이름 어디에 있든 지웁니다. v1과 서명이 달라 v1을 지우고 설치해 주세요."
           fi
