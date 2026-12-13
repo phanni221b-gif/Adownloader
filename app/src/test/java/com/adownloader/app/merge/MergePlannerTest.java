@@ -61,6 +61,17 @@ public class MergePlannerTest {
   }
 
   @Test
+  public void repairReencodesOneVideoAndAutoNeverFallsBackToAPlainJoin() {
+    MergePlanner.Plan repair = MergePlanner.plan(same(1), MergePlanner.Mode.REPAIR);
+    assertFalse(repair.refused);
+    assertEquals(MergePlanner.Method.TRANSCODE, repair.method);
+    List<ClipInfo> clips = same(1);
+    clips.add(clip("video/avc", 640, 360, true));
+    MergePlanner.Plan auto = MergePlanner.plan(clips, MergePlanner.Mode.AUTO);
+    assertFalse(auto.joinFallback);
+  }
+
+  @Test
   public void compatibleModeReencodesNonUniversalCodecsOnly() {
     List<ClipInfo> hevc = List.of(clip("video/hevc", 1920, 1080, true), clip("video/hevc", 1920, 1080, true));
     assertEquals(MergePlanner.Method.TRANSCODE, MergePlanner.plan(hevc, MergePlanner.Mode.COMPATIBLE).method);

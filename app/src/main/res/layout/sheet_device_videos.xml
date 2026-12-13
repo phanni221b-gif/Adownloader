@@ -1,7 +1,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:paddingTop="12dp">
     <View android:layout_width="32dp" android:layout_height="4dp" android:layout_gravity="center_horizontal" android:background="@color/outline" />
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="24dp" android:layout_marginTop="16dp" android:gravity="center_vertical">
-        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="기기에서 불러오기" android:textAppearance="@style/UiTitle" />
+        <TextView android:id="@+id/device_title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="기기에서 불러오기" android:textAppearance="@style/UiTitle" />
         <ImageButton android:id="@+id/device_close" style="@style/UiIconButton" android:src="@drawable/ic_close" android:contentDescription="닫기" />
     </LinearLayout>
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="16dp" android:gravity="center_vertical">
