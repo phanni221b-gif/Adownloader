@@ -1,10 +1,11 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="16dp" android:gravity="center_vertical">
         <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="병합" android:textAppearance="@style/UiTitle" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/library_select_all" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="전체 선택" />
         <com.google.android.material.button.MaterialButton android:id="@+id/library_clear" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="비우기" />
         <com.google.android.material.button.MaterialButton android:id="@+id/library_import" style="@style/UiTextAction" android:layout_width="wrap_content" android:layout_height="48dp" android:text="영상 추가" />
     </LinearLayout>
-    <TextView android:id="@+id/library_summary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="4dp" android:layout_marginBottom="16dp" android:text="합칠 영상을 추가하고 순서를 정하세요" android:textAppearance="@style/UiBody" />
+    <TextView android:id="@+id/library_summary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="24dp" android:layout_marginTop="4dp" android:layout_marginBottom="16dp" android:text="합칠 영상을 추가하고, 체크해서 묶음을 고르세요" android:textAppearance="@style/UiBody" />
     <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
         <androidx.swiperefreshlayout.widget.SwipeRefreshLayout android:id="@+id/library_refresh" android:layout_width="match_parent" android:layout_height="match_parent">
             <androidx.recyclerview.widget.RecyclerView android:id="@+id/library_list" android:layout_width="match_parent" android:layout_height="match_parent" android:paddingHorizontal="16dp" android:paddingBottom="16dp" android:clipToPadding="false" />

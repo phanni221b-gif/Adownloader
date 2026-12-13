@@ -84,7 +84,7 @@ public final class MergeWorkspace {
         String uri = source.optString("uri");
         if (uri.isEmpty() || !known.add(key(uri))) continue;
         JSONObject row = new JSONObject().put("uri", uri);
-        for (String field : new String[] {"name", "bytes", "duration", "width", "height", "mime", "time"})
+        for (String field : new String[] {"name", "bytes", "duration", "width", "height", "mime", "time", "origin"})
           if (source.has(field)) row.put(field, source.get(field));
         saved.put(row);
         added++;
