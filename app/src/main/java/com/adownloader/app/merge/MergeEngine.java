@@ -105,6 +105,8 @@ public final class MergeEngine {
     boolean published = false;
     try {
       report.put("inputs", request.inputs.size()).put("mode", request.mode.name()).put("timingsMs", timings);
+      int swept = sweepLeftovers(context, LEFTOVER_AGE_MS);
+      if (swept > 0) report.put("sweptLeftovers", swept);
       // 1. Analyze.
       begin(MergeException.Stage.ANALYZE, listener, "영상 정보 분석 중", 0);
       List<ClipInfo> clips = new ArrayList<>();
@@ -219,6 +221,7 @@ public final class MergeEngine {
 
       // 6. Publish.
       begin(MergeException.Stage.SAVE, listener, "저장 완료 처리 중", 95);
+      long writtenBytes = length(output);
       Uri saved = publish(output, name, request, listener);
       if (!saved.equals(output)) {
         // The verified file was written again under a short name; the unpublished first copy goes.
@@ -230,7 +233,10 @@ public final class MergeEngine {
       result.output = output;
       result.method = plan.method;
       result.name = displayName(output, name);
-      result.bytes = MediaAnalyzer.size(context, output);
+      // The media index fills in size and date from a scan; without it file apps can list the
+      // result as 0 B from 1970, or miss it.
+      scan(output);
+      result.bytes = Math.max(MediaAnalyzer.size(context, output), length(output));
       result.durationMs = expectation.durationUs / 1000;
       report.put("outputBytes", result.bytes).put("outputDurationMs", result.durationMs);
 
@@ -242,9 +248,20 @@ public final class MergeEngine {
         report.put("deletedSources", 0).put("keptSources", result.keptSources);
       } else if (request.deleteSources) {
         begin(MergeException.Stage.DELETE_SOURCES, listener, "원본 정리 중", 98);
-        for (Uri source : request.inputs) {
-          if (deleteSource(source)) result.deletedSources++;
-          else result.keptSources++;
+        // The originals go only when the saved result is really there: as long as what was
+        // verified, known to the media index, and readable as a video under its final name.
+        String problem = confirmSaved(output, writtenBytes);
+        if (problem != null) {
+          report.put("sourcesKept", problem);
+          result.keptSources = request.inputs.size();
+        } else {
+          for (Uri source : request.inputs) {
+            if (deleteSource(source)) result.deletedSources++;
+            else result.keptSources++;
+          }
+          // The result was named after the first clip, so the index gave it a "(1)" while that
+          // clip still existed. With the originals gone it takes the plain name.
+          if (result.keptSources == 0) result.name = rename(output, name, result.name);
         }
         report.put("deletedSources", result.deletedSources).put("keptSources", result.keptSources);
       }
@@ -404,6 +421,7 @@ public final class MergeEngine {
               .getContentResolver()
               .insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
       if (uri == null) throw new MergeException(MergeException.Stage.MERGE, "OUTPUT_CREATE_FAILED");
+      remember(context, uri);
       return uri;
     } catch (MergeException e) {
       throw e;
@@ -465,6 +483,7 @@ public final class MergeEngine {
         done.put(MediaStore.MediaColumns.IS_PENDING, 0);
         if (context.getContentResolver().update(saved, done, null, null) <= 0)
           throw new IllegalStateException("no row updated");
+        forget(context, saved);
         attempts.put(new JSONObject().put("attempt", attempt).put("result", "OK"));
         report.put("publishedAs", attempt == 1 ? "NAME" : attempt == 2 ? "SHORT_NAME" : "NEW_ENTRY");
         return saved;
@@ -479,6 +498,103 @@ public final class MergeEngine {
       }
     }
     throw new MergeException(MergeException.Stage.SAVE, "PUBLISH_FAILED");
+  }
+
+  /** The stored length of an entry, read from the file itself (not from the media index). */
+  private long length(Uri uri) {
+    try (ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r")) {
+      return fd == null ? -1 : fd.getStatSize();
+    } catch (Exception unavailable) {
+      return -1;
+    }
+  }
+
+  /** The file path of a media entry, or null. */
+  private String path(Uri uri) {
+    if (!MediaStore.AUTHORITY.equals(uri.getAuthority())) return null;
+    try (Cursor c =
+        context.getContentResolver().query(uri, new String[] {MediaStore.MediaColumns.DATA}, null, null, null)) {
+      return c != null && c.moveToFirst() ? c.getString(0) : null;
+    } catch (RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  /** Asks the media scanner to read a published entry again and waits for it (at most 15 s). */
+  private boolean scan(Uri uri) {
+    String path = path(uri);
+    if (path == null) return false;
+    java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+    try {
+      android.media.MediaScannerConnection.scanFile(context, new String[] {path}, new String[] {"video/mp4"}, (p, u) -> done.countDown());
+      boolean finished = done.await(15, java.util.concurrent.TimeUnit.SECONDS);
+      report.put("scanned", finished);
+      return finished;
+    } catch (Exception unavailable) {
+      return false;
+    }
+  }
+
+  /** The media index's own size for an entry (0 when it never scanned the file), or -1. */
+  private long indexedSize(Uri uri) {
+    try (Cursor c =
+        context.getContentResolver().query(uri, new String[] {MediaStore.MediaColumns.SIZE}, null, null, null)) {
+      return c != null && c.moveToFirst() && !c.isNull(0) ? c.getLong(0) : 0;
+    } catch (RuntimeException unavailable) {
+      return -1;
+    }
+  }
+
+  /**
+   * Checks the published result again before any original is deleted. Returns null when it is
+   * safe to delete, otherwise the reason (recorded in the diagnostic) the originals are kept.
+   */
+  String confirmSaved(Uri output, long writtenBytes) {
+    String problem = null;
+    long now = length(output);
+    if (now <= 0 || (writtenBytes > 0 && now != writtenBytes)) problem = "OUTPUT_SIZE_MISMATCH";
+    if (problem == null && MediaStore.AUTHORITY.equals(output.getAuthority())) {
+      String path = path(output);
+      if (path == null || !new File(path).isFile() || new File(path).length() != now) problem = "OUTPUT_FILE_MISSING";
+      else if (new File(path).getName().startsWith(".")) problem = "OUTPUT_NOT_PUBLISHED";
+      else {
+        long indexed = indexedSize(output);
+        if (indexed != now && scan(output)) indexed = indexedSize(output);
+        if (indexed != now) problem = "OUTPUT_NOT_INDEXED";
+      }
+    }
+    if (problem == null) {
+      try {
+        if (MediaAnalyzer.analyze(context, output, 0).durationUs <= 0) problem = "OUTPUT_UNREADABLE";
+      } catch (Exception unreadable) {
+        problem = "OUTPUT_UNREADABLE";
+      }
+    }
+    try {
+      report.put("outputConfirmed", problem == null ? "OK" : problem);
+    } catch (JSONException impossible) {
+    }
+    return problem;
+  }
+
+  /** Gives a published media entry the wanted name when it got another one; returns its name. */
+  private String rename(Uri output, String wanted, String current) {
+    if (!MediaStore.AUTHORITY.equals(output.getAuthority()) || wanted.equals(current)) return current;
+    try {
+      ContentValues values = new ContentValues();
+      values.put(MediaStore.MediaColumns.DISPLAY_NAME, wanted);
+      boolean renamed = context.getContentResolver().update(output, values, null, null) > 0;
+      String now = displayName(output, current);
+      report.put("renamed", renamed && wanted.equals(now));
+      if (renamed) scan(output);
+      return now;
+    } catch (Exception refused) {
+      try {
+        report.put("renamed", false);
+      } catch (JSONException impossible) {
+      }
+      return current;
+    }
   }
 
   /** Copies one (pending) entry's bytes into another and checks the length. */
@@ -537,10 +653,73 @@ public final class MergeEngine {
   /** Removes an unpublished, incomplete output. Never touches inputs. */
   private void discard(Uri output) {
     try {
-      if (MediaStore.AUTHORITY.equals(output.getAuthority())) context.getContentResolver().delete(output, null, null);
-      else DocumentsContract.deleteDocument(context.getContentResolver(), output);
+      if (MediaStore.AUTHORITY.equals(output.getAuthority())) {
+        context.getContentResolver().delete(output, null, null);
+        if (!rowExists(context, output)) forget(context, output);
+      } else DocumentsContract.deleteDocument(context.getContentResolver(), output);
     } catch (Exception ignored) {
-      // A leftover pending row is reclaimed at the next start (see TaskManager.reconcile).
+      // Still remembered: removed by a later merge (sweepLeftovers).
+    }
+  }
+
+  /** Unpublished outputs older than this are left over from an earlier merge, never a running one. */
+  public static final long LEFTOVER_AGE_MS = 6L * 60 * 60 * 1000;
+
+  private static final String LEFTOVERS = "merge-leftovers";
+
+  /** Records an unpublished output until it is published or removed. */
+  public static void remember(Context context, Uri uri) {
+    context.getSharedPreferences(LEFTOVERS, Context.MODE_PRIVATE).edit().putLong(uri.toString(), System.currentTimeMillis()).commit();
+  }
+
+  public static void forget(Context context, Uri uri) {
+    context.getSharedPreferences(LEFTOVERS, Context.MODE_PRIVATE).edit().remove(uri.toString()).commit();
+  }
+
+  /** Whether a media row exists, pending or not. */
+  public static boolean rowExists(Context context, Uri uri) {
+    Bundle args = new Bundle();
+    args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+    try (Cursor c = context.getContentResolver().query(uri, new String[] {BaseColumns._ID}, args, null)) {
+      return c != null && c.moveToFirst();
+    } catch (RuntimeException unavailable) {
+      return true;
+    }
+  }
+
+  /**
+   * Removes unpublished outputs that an earlier merge created and could not remove (its pending
+   * copy after the result was saved again under another name, or a killed process). Only rows this
+   * app recorded and that are still pending are deleted; a published result is never touched.
+   * Returns how many were removed.
+   */
+  public static int sweepLeftovers(Context context, long olderThanMs) {
+    SharedPreferences prefs = context.getSharedPreferences(LEFTOVERS, Context.MODE_PRIVATE);
+    long now = System.currentTimeMillis();
+    int removed = 0;
+    for (Map.Entry<String, ?> e : new HashMap<>(prefs.getAll()).entrySet()) {
+      if (!(e.getValue() instanceof Long) || now - (Long) e.getValue() < olderThanMs) continue;
+      Uri uri = Uri.parse(e.getKey());
+      try {
+        Bundle where = new Bundle();
+        where.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+        where.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, MediaStore.MediaColumns.IS_PENDING + "=1");
+        if (context.getContentResolver().delete(uri, where) > 0) removed++;
+        if (!rowExists(context, uri) || !pending(context, uri)) forget(context, uri);
+      } catch (Exception keep) {
+        // Tried again by the next merge.
+      }
+    }
+    return removed;
+  }
+
+  private static boolean pending(Context context, Uri uri) {
+    Bundle args = new Bundle();
+    args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+    try (Cursor c = context.getContentResolver().query(uri, new String[] {MediaStore.MediaColumns.IS_PENDING}, args, null)) {
+      return c != null && c.moveToFirst() && c.getInt(0) == 1;
+    } catch (RuntimeException unavailable) {
+      return true;
     }
   }
 
