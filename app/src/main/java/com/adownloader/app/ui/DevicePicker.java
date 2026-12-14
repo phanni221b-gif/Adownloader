@@ -37,6 +37,9 @@ final class DevicePicker {
   private Set<String> already = new HashSet<>();
   private View content;
   private String title = "기기에서 불러오기", action = "추가";
+  // Repair: every video-like file, also those the media scanner did not file as video (a file it
+  // could not read is often listed as an unknown file, which is exactly the file to repair).
+  private boolean anyVideoFile;
   private final Adapter adapter = new Adapter();
 
   private DevicePicker(
@@ -78,6 +81,7 @@ final class DevicePicker {
     DevicePicker picker = new DevicePicker(activity, io, thumbnail, new HashSet<>(), picked, files);
     picker.title = title;
     picker.action = action;
+    picker.anyVideoFile = true;
     picker.open();
   }
 
@@ -143,7 +147,7 @@ final class DevicePicker {
     ((TextView) content.findViewById(R.id.device_summary)).setText("영상 목록을 읽는 중…");
     renderSortLabel();
     io.execute(() -> {
-      List<JSONObject> rows = query(activity);
+      List<JSONObject> rows = anyVideoFile ? queryFiles(activity) : query(activity);
       activity.runOnUiThread(() -> {
         if (!dialog.isShowing()) return;
         all.clear();
@@ -276,6 +280,62 @@ final class DevicePicker {
     return rows;
   }
 
+  static final String[] VIDEO_EXTENSIONS = {"mp4", "m4v", "mov", "mkv", "webm", "3gp", "ts", "avi"};
+
+  /** Video-like files whatever the media scanner filed them as (by type, MIME type or name). */
+  static List<JSONObject> queryFiles(Context context) {
+    List<JSONObject> rows = new ArrayList<>();
+    Uri files = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
+    StringBuilder where =
+        new StringBuilder(MediaStore.MediaColumns.IS_PENDING + "=0 AND (")
+            .append(MediaStore.Files.FileColumns.MEDIA_TYPE).append("=").append(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO)
+            .append(" OR ").append(MediaStore.MediaColumns.MIME_TYPE).append(" LIKE 'video/%'");
+    List<String> args = new ArrayList<>();
+    for (String ext : VIDEO_EXTENSIONS) {
+      where.append(" OR ").append(MediaStore.MediaColumns.DISPLAY_NAME).append(" LIKE ?");
+      args.add("%." + ext);
+    }
+    where.append(")");
+    String[] columns = {
+      MediaStore.MediaColumns._ID,
+      MediaStore.MediaColumns.DISPLAY_NAME,
+      MediaStore.MediaColumns.SIZE,
+      MediaStore.MediaColumns.MIME_TYPE,
+      MediaStore.MediaColumns.DATE_MODIFIED,
+      MediaStore.MediaColumns.DURATION,
+      MediaStore.MediaColumns.WIDTH,
+      MediaStore.MediaColumns.HEIGHT,
+      MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+      MediaStore.Files.FileColumns.MEDIA_TYPE
+    };
+    try (Cursor c =
+        context
+            .getContentResolver()
+            .query(files, columns, where.toString(), args.toArray(new String[0]), MediaStore.MediaColumns.DATE_MODIFIED + " DESC")) {
+      while (c != null && c.moveToNext()) {
+        boolean video = c.getInt(9) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO;
+        JSONObject r = new JSONObject();
+        // A video keeps its video address; anything else is opened through the files collection.
+        Uri base = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : files;
+        r.put("uri", ContentUris.withAppendedId(base, c.getLong(0)).toString());
+        r.put("name", c.isNull(1) ? "" : c.getString(1));
+        r.put("bytes", c.getLong(2));
+        r.put("mime", c.isNull(3) ? "video/*" : c.getString(3));
+        r.put("time", c.getLong(4) * 1000);
+        r.put("duration", c.getLong(5));
+        r.put("width", c.getLong(6));
+        r.put("height", c.getLong(7));
+        r.put("folder", c.isNull(8) ? "" : c.getString(8));
+        if (!video) r.put("unrecognized", true);
+        r.put("origin", "device");
+        rows.add(r);
+      }
+    } catch (Exception unreadable) {
+      return query(context);
+    }
+    return rows;
+  }
+
   private final class Adapter extends RecyclerView.Adapter<Holder> {
     @Override
     public int getItemCount() {
@@ -298,6 +358,7 @@ final class DevicePicker {
       if (r.optLong("bytes") > 0) info.add(DownloadHistory.size(activity, r.optLong("bytes")));
       info.add(android.text.format.DateFormat.format("yy.MM.dd HH:mm", r.optLong("time")).toString());
       if (!r.optString("folder").isEmpty()) info.add(r.optString("folder"));
+      if (r.optBoolean("unrecognized")) info.add("영상으로 인식 안 됨");
       if (isAdded) info.add("이미 추가됨");
       h.info.setText(android.text.TextUtils.join(" · ", info));
       h.duration.setText(r.optLong("duration") > 0 ? DownloadHistory.duration(r.optLong("duration")) : "");

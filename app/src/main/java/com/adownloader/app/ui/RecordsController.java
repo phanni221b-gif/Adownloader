@@ -1069,43 +1069,68 @@ public final class RecordsController {
                 this::thumbnail,
                 "재생 안 되는 영상 고치기",
                 "고치기",
-                rows ->
-                    UiSheets.action(
-                        activity,
-                        R.drawable.ic_media,
-                        "영상 " + rows.size() + "개 고치기",
-                        "영상을 다시 인코딩해서 어느 플레이어에서나 열리는 새 파일로 저장합니다. 이름 끝에 '(복구)'가 붙고, 원래 파일은 그대로 둡니다.\n진행은 다운로드 탭에서 볼 수 있습니다. 새 파일이 잘 재생되면 원래 파일은 직접 지우세요.",
-                        "취소",
-                        "고치기",
-                        () -> {
-                          var tasks = com.adownloader.app.tasks.TaskManager.get(activity);
-                          for (JSONObject r : rows) {
-                            String name = r.optString("name").replaceFirst("\\.[A-Za-z0-9]{2,4}$", "");
-                            JSONObject settings = new JSONObject();
-                            try {
-                              settings
-                                  .put("mode", com.adownloader.app.merge.MergePlanner.Mode.REPAIR.name())
-                                  .put("name", name + " (복구)")
-                                  .put("relativePath", "Movies/Adownloader/")
-                                  .put("deleteSources", false);
-                            } catch (Exception ignored) {
-                            }
-                            tasks.createMerge(
-                                name + " 복구",
-                                Collections.singletonList(
-                                    new com.adownloader.app.tasks.TaskManager.MergeSource(
-                                        Uri.parse(r.optString("uri")), r.optString("name"), r.optLong("duration"))),
-                                settings,
-                                id -> {
-                                  if (id <= 0) toast("'" + name + "' 고치기를 시작하지 못했습니다.");
-                                });
-                          }
-                          toast("영상 " + rows.size() + "개 고치기를 시작했습니다. 다운로드 탭에서 진행 상황을 볼 수 있습니다.");
-                        },
-                        null,
-                        null),
-                null);
-    main.requestVideoAccess(choose, () -> toast("영상 접근을 허용해야 고칠 영상을 고를 수 있습니다."));
+                this::confirmRepair,
+                () -> main.pickAnyFiles(uris -> io.execute(() -> {
+                  List<JSONObject> rows = new ArrayList<>();
+                  for (Uri uri : uris) {
+                    JSONObject r = new JSONObject();
+                    try {
+                      r.put("uri", uri.toString()).put("name", displayName(uri));
+                    } catch (Exception ignored) {
+                    }
+                    rows.add(r);
+                  }
+                  this.main.post(() -> confirmRepair(rows));
+                })));
+    // Without video access the list holds only this app's own files; the file picker still works.
+    main.requestVideoAccess(choose, choose);
+  }
+
+  private String displayName(Uri uri) {
+    try (Cursor c = activity.getContentResolver().query(uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+      if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+    } catch (RuntimeException ignored) {
+    }
+    String last = uri.getLastPathSegment();
+    return last == null ? "영상" : last;
+  }
+
+  private void confirmRepair(List<JSONObject> rows) {
+    if (disposed || rows.isEmpty()) return;
+    UiSheets.action(
+        activity,
+        R.drawable.ic_media,
+        "영상 " + rows.size() + "개 고치기",
+        "영상을 다시 인코딩해서 어느 플레이어에서나 열리는 새 파일로 저장합니다. 이름 끝에 '(복구)'가 붙고, 원래 파일은 그대로 둡니다.\n진행은 다운로드 탭에서 볼 수 있습니다. 새 파일이 잘 재생되면 원래 파일은 직접 지우세요.",
+        "취소",
+        "고치기",
+        () -> {
+          var tasks = com.adownloader.app.tasks.TaskManager.get(activity);
+          for (JSONObject r : rows) {
+            String name = r.optString("name").replaceFirst("\\.[A-Za-z0-9]{2,4}$", "");
+            JSONObject settings = new JSONObject();
+            try {
+              settings
+                  .put("mode", com.adownloader.app.merge.MergePlanner.Mode.REPAIR.name())
+                  .put("name", name + " (복구)")
+                  .put("relativePath", "Movies/Adownloader/")
+                  .put("deleteSources", false);
+            } catch (Exception ignored) {
+            }
+            tasks.createMerge(
+                name + " 복구",
+                Collections.singletonList(
+                    new com.adownloader.app.tasks.TaskManager.MergeSource(
+                        Uri.parse(r.optString("uri")), r.optString("name"), r.optLong("duration"))),
+                settings,
+                id -> {
+                  if (id <= 0) toast("'" + name + "' 고치기를 시작하지 못했습니다.");
+                });
+          }
+          toast("영상 " + rows.size() + "개 고치기를 시작했습니다. 다운로드 탭에서 진행 상황을 볼 수 있습니다.");
+        },
+        null,
+        null);
   }
 
   private void renderWorkspace() {

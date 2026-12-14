@@ -53,6 +53,8 @@ public final class MainActivity extends AppCompatActivity
   private androidx.activity.result.ActivityResultLauncher<Uri> folderLauncher;
   private androidx.activity.result.ActivityResultLauncher<String[]> videoAccessLauncher;
   private Runnable videoAccessGranted, videoAccessDenied;
+  private androidx.activity.result.ActivityResultLauncher<String[]> anyFileLauncher;
+  private java.util.function.Consumer<java.util.List<Uri>> anyFileCallback;
   private java.util.function.Consumer<Uri> folderCallback;
 
   @Override
@@ -93,6 +95,21 @@ public final class MainActivity extends AppCompatActivity
                   // Usable for this session; a later merge to it may need the folder chosen again.
                 }
               if (callback != null) callback.accept(uri);
+            });
+    anyFileLauncher =
+        registerForActivityResult(
+            new androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+            uris -> {
+              java.util.function.Consumer<java.util.List<Uri>> callback = anyFileCallback;
+              anyFileCallback = null;
+              if (uris == null || uris.isEmpty() || callback == null) return;
+              for (Uri uri : uris)
+                try {
+                  getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (SecurityException notPersistable) {
+                  // Readable while the app runs.
+                }
+              callback.accept(uris);
             });
     videoAccessLauncher =
         registerForActivityResult(
@@ -577,6 +594,17 @@ public final class MainActivity extends AppCompatActivity
     try {
       importLauncher.launch(new String[] {"video/*"});
     } catch (RuntimeException unavailable) {
+      notice("파일 선택 화면을 열 수 없습니다.");
+    }
+  }
+
+  /** The system file picker for any file type (a broken video may not be typed as video). */
+  public void pickAnyFiles(java.util.function.Consumer<java.util.List<Uri>> picked) {
+    anyFileCallback = picked;
+    try {
+      anyFileLauncher.launch(new String[] {"video/*", "application/octet-stream", "*/*"});
+    } catch (RuntimeException unavailable) {
+      anyFileCallback = null;
       notice("파일 선택 화면을 열 수 없습니다.");
     }
   }
