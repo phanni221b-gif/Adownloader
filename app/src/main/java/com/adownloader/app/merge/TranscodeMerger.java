@@ -44,6 +44,8 @@ final class TranscodeMerger {
       List<ClipInfo> clips,
       MergePlanner.Plan plan,
       File output,
+      JSONObject facts,
+      boolean stallDeviceCodecsForTest,
       TransferControl control,
       Listener listener)
       throws Exception {
@@ -64,26 +66,28 @@ final class TranscodeMerger {
               Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR
             };
     org.json.JSONArray attempts = new org.json.JSONArray();
+    facts.put("hdrClips", hdrClips).put("attempts", attempts);
     for (int m = 0; m < modes.length; m++) {
       Composition composition = new Composition.Builder(sequence).setHdrMode(modes[m]).build();
+      String hdrMode = hdrModeName(modes[m]);
       try {
-        JSONObject facts;
         try {
-          facts = export(context, composition, output, control, listener, MUXER_WAIT_MS);
+          if (stallDeviceCodecsForTest)
+            throw new MergeException(MergeException.Stage.MERGE, "TRANSCODE_ERROR_CODE_MUXING_TIMEOUT");
+          export(context, composition, output, control, listener, Codecs.DEVICE, MUXER_WAIT_MS, hdrMode, facts, attempts);
         } catch (MergeException stalled) {
-          if (!stalled.code.contains("MUXING_TIMEOUT")) throw stalled;
-          // Nothing reached the writer in time: usually the device's codecs were busy starting up
-          // (another app or a playing page holding them). Once more, waiting much longer.
-          attempts.put(new JSONObject().put("hdrMode", hdrModeName(modes[m])).put("result", stalled.code));
+          // The device's own (hardware) codecs never delivered a frame, or failed. Phones differ:
+          // some hardware decoders or encoders stall in this pipeline (often while another app or
+          // a playing page holds them). Android's own software codecs are slower but behave the
+          // same everywhere, so the whole export runs once more with those.
+          if (!softwareWorthTrying(stalled.code)) throw stalled;
           //noinspection ResultOfMethodCallIgnored
           output.delete();
           control.check();
-          facts = export(context, composition, output, control, listener, MUXER_WAIT_RETRY_MS);
+          export(context, composition, output, control, listener, Codecs.SOFTWARE, MUXER_WAIT_RETRY_MS, hdrMode, facts, attempts);
         }
-        attempts.put(new JSONObject().put("hdrMode", hdrModeName(modes[m])).put("result", "OK"));
-        return facts.put("hdrClips", hdrClips).put("hdrMode", hdrModeName(modes[m])).put("hdrAttempts", attempts);
+        return facts.put("hdrMode", hdrMode).put("hdrAttempts", attempts);
       } catch (MergeException failed) {
-        attempts.put(new JSONObject().put("hdrMode", hdrModeName(modes[m])).put("result", failed.code));
         boolean last = m == modes.length - 1;
         // Only a video processing problem is worth another way; space, cancel and the rest are not.
         if (last || !retryable(failed.code)) {
@@ -99,7 +103,7 @@ final class TranscodeMerger {
             for (int n : missing) numbers.append(numbers.length() == 0 ? "" : "_").append(n);
             throw new MergeException(MergeException.Stage.MERGE, "HDR_DECODER_UNAVAILABLE_CLIPS_" + numbers, failed);
           }
-          if (hdrClips > 0) throw new MergeException(MergeException.Stage.MERGE, failed.code + (attempts.length() > 1 ? "_AFTER_" + attempts.length() + "_HDR_MODES" : ""), failed);
+          if (hdrClips > 0) throw new MergeException(MergeException.Stage.MERGE, failed.code + (m > 0 ? "_AFTER_" + (m + 1) + "_HDR_MODES" : ""), failed);
           throw failed;
         }
         //noinspection ResultOfMethodCallIgnored
@@ -108,6 +112,40 @@ final class TranscodeMerger {
     }
     throw new IllegalStateException("unreachable");
   }
+
+  /** Which codecs an export uses. */
+  enum Codecs {
+    /** The device's preferred (normally hardware) codecs, with fallback to the others. */
+    DEVICE,
+    /** Android's software codecs first (hardware only where none exists). */
+    SOFTWARE
+  }
+
+  static boolean softwareWorthTrying(String code) {
+    return code.contains("MUXING_TIMEOUT") || code.contains("DECOD") || code.contains("ENCOD");
+  }
+
+  /** Decoders with software ones only (all of them when the device has no software decoder). */
+  static final androidx.media3.exoplayer.mediacodec.MediaCodecSelector SOFTWARE_DECODERS =
+      (mimeType, secure, tunneling) -> {
+        List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> all =
+            androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, secure, tunneling);
+        List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> software = new ArrayList<>();
+        for (androidx.media3.exoplayer.mediacodec.MediaCodecInfo info : all)
+          if (info.softwareOnly || !info.hardwareAccelerated) software.add(info);
+        return software.isEmpty() ? all : software;
+      };
+
+  /** Encoders with software ones only (all of them when the device has no software encoder). */
+  static final EncoderSelector SOFTWARE_ENCODERS =
+      mimeType -> {
+        com.google.common.collect.ImmutableList<android.media.MediaCodecInfo> all = EncoderUtil.getSupportedEncoders(mimeType);
+        com.google.common.collect.ImmutableList.Builder<android.media.MediaCodecInfo> software =
+            com.google.common.collect.ImmutableList.builder();
+        for (android.media.MediaCodecInfo info : all) if (info.isSoftwareOnly()) software.add(info);
+        com.google.common.collect.ImmutableList<android.media.MediaCodecInfo> list = software.build();
+        return list.isEmpty() ? all : list;
+      };
 
   /** How long the export may go without writing a sample (media3's own default is 10 s). */
   static final long MUXER_WAIT_MS = 30_000, MUXER_WAIT_RETRY_MS = 120_000;
@@ -158,9 +196,25 @@ final class TranscodeMerger {
     }
   }
 
-  private static JSONObject export(
-      Context context, Composition composition, File output, TransferControl control, Listener listener, long muxerWaitMs)
+  private static void export(
+      Context context,
+      Composition composition,
+      File output,
+      TransferControl control,
+      Listener listener,
+      Codecs codecs,
+      long muxerWaitMs,
+      String hdrMode,
+      JSONObject facts,
+      org.json.JSONArray attempts)
       throws Exception {
+    long started = SystemClock.elapsedRealtime();
+    int[] best = {-1};
+    long[] firstProgressMs = {-1};
+    JSONObject attempt = new JSONObject().put("hdrMode", hdrMode).put("codecs", codecs.name()).put("muxerWaitMs", muxerWaitMs);
+    attempts.put(attempt);
+    // Every decoder opened (audio and video), in order, with how many tries it took.
+    List<String> decoderNames = Collections.synchronizedList(new ArrayList<>());
     HandlerThread thread = new HandlerThread("merge-transcode");
     thread.start();
     Handler handler = new Handler(thread.getLooper());
@@ -172,8 +226,20 @@ final class TranscodeMerger {
       handler.post(
           () -> {
             try {
+              Transformer.Builder builder = new Transformer.Builder(context);
+              boolean software = codecs == Codecs.SOFTWARE;
+              DefaultDecoderFactory.Builder decoders = new DefaultDecoderFactory.Builder(context)
+                      .setEnableDecoderFallback(true)
+                      .setListener((name, failures) -> decoderNames.add(name + (failures.isEmpty() ? "" : " (after " + failures.size() + " failed)")));
+              if (software) decoders.setMediaCodecSelector(SOFTWARE_DECODERS);
+              builder.setAssetLoaderFactory(
+                  new DefaultAssetLoaderFactory(
+                      context, decoders.build(), androidx.media3.common.util.Clock.DEFAULT, /* logSessionId= */ null));
+              DefaultEncoderFactory.Builder encoders = new DefaultEncoderFactory.Builder(context).setEnableFallback(true);
+              if (software) encoders.setVideoEncoderSelector(SOFTWARE_ENCODERS);
+              builder.setEncoderFactory(encoders.build());
               Transformer t =
-                  new Transformer.Builder(context)
+                  builder
                       .setLooper(thread.getLooper())
                       .setVideoMimeType(MimeTypes.VIDEO_H264)
                       .setAudioMimeType(MimeTypes.AUDIO_AAC)
@@ -231,21 +297,34 @@ final class TranscodeMerger {
         handler.post(poll);
         try {
           int percent = poll.get(2, TimeUnit.SECONDS);
-          if (percent >= 0) listener.progress(percent);
+          if (percent >= 0) {
+            if (percent > 0 && firstProgressMs[0] < 0) firstProgressMs[0] = SystemClock.elapsedRealtime() - started;
+            best[0] = Math.max(best[0], percent);
+            listener.progress(percent);
+          }
         } catch (TimeoutException slow) {
           // The export thread is busy; the next poll reads progress again.
         }
         if (canceled) break;
       }
       ExportException failure = error.get();
+      ExportResult r = result.get();
+      attempt
+          .put("elapsedMs", SystemClock.elapsedRealtime() - started)
+          .put("progress", best[0])
+          .put("firstProgressMs", firstProgressMs[0]);
+      codecFacts(attempt, r);
+      synchronized (decoderNames) {
+        attempt.put("decoders", new org.json.JSONArray(decoderNames));
+      }
       if (failure != null) {
+        attempt.put("result", "TRANSCODE_" + ExportException.getErrorCodeName(failure.errorCode));
         String name = ExportException.getErrorCodeName(failure.errorCode);
         if (MergeException.noSpace(failure))
           throw new MergeException(MergeException.Stage.MERGE, "STORAGE_FULL", failure);
         throw new MergeException(MergeException.Stage.MERGE, "TRANSCODE_" + name, failure);
       }
-      ExportResult r = result.get();
-      JSONObject facts = new JSONObject();
+      attempt.put("result", "OK");
       if (r != null)
         facts
             .put("durationMs", r.durationMs)
@@ -257,7 +336,6 @@ final class TranscodeMerger {
             .put("videoFrames", r.videoFrameCount)
             .put("sampleRate", r.sampleRate)
             .put("channels", r.channelCount);
-      return facts;
     } finally {
       handler.post(
           () -> {
@@ -265,6 +343,19 @@ final class TranscodeMerger {
             if (t != null && error.get() == null && result.get() == null) t.cancel();
           });
       thread.quitSafely();
+    }
+  }
+
+  /** The codecs an export used (also known when it failed), without names of files. */
+  private static void codecFacts(JSONObject attempt, ExportResult r) {
+    if (r == null) return;
+    try {
+      attempt
+          .put("videoEncoder", r.videoEncoderName == null ? JSONObject.NULL : r.videoEncoderName)
+          .put("audioEncoder", r.audioEncoderName == null ? JSONObject.NULL : r.audioEncoderName)
+          .put("videoFrames", r.videoFrameCount);
+    } catch (Exception ignored) {
+      // Facts only.
     }
   }
 

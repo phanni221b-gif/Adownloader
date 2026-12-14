@@ -140,6 +140,12 @@ public final class TaskDiagnostics {
     out.put("schema", "adownloader-task-diagnostic/1")
         .put("app", com.adownloader.app.BuildConfig.VERSION_NAME)
         .put("generatedAt", System.currentTimeMillis())
+        .put(
+            "device",
+            new JSONObject()
+                .put("model", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL)
+                .put("sdk", android.os.Build.VERSION.SDK_INT)
+                .put("soc", android.os.Build.VERSION.SDK_INT >= 31 ? android.os.Build.SOC_MODEL : ""))
         .put("task", task.kind == TaskStore.Kind.BATCH ? batch(task, tasks.store.items(id)) : task.report);
     if (task.kind == TaskStore.Kind.MERGE) out.put("items", task.report.optInt("totalItems"));
     if (task.settings.optBoolean("capture")) {
