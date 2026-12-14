@@ -105,6 +105,8 @@ public final class MergeEngine {
     boolean published = false;
     try {
       report.put("inputs", request.inputs.size()).put("mode", request.mode.name()).put("timingsMs", timings);
+      int swept = sweepLeftovers(context, LEFTOVER_AGE_MS);
+      if (swept > 0) report.put("sweptLeftovers", swept);
       // 1. Analyze.
       begin(MergeException.Stage.ANALYZE, listener, "영상 정보 분석 중", 0);
       List<ClipInfo> clips = new ArrayList<>();
@@ -419,6 +421,7 @@ public final class MergeEngine {
               .getContentResolver()
               .insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
       if (uri == null) throw new MergeException(MergeException.Stage.MERGE, "OUTPUT_CREATE_FAILED");
+      remember(context, uri);
       return uri;
     } catch (MergeException e) {
       throw e;
@@ -480,6 +483,7 @@ public final class MergeEngine {
         done.put(MediaStore.MediaColumns.IS_PENDING, 0);
         if (context.getContentResolver().update(saved, done, null, null) <= 0)
           throw new IllegalStateException("no row updated");
+        forget(context, saved);
         attempts.put(new JSONObject().put("attempt", attempt).put("result", "OK"));
         report.put("publishedAs", attempt == 1 ? "NAME" : attempt == 2 ? "SHORT_NAME" : "NEW_ENTRY");
         return saved;
@@ -649,10 +653,73 @@ public final class MergeEngine {
   /** Removes an unpublished, incomplete output. Never touches inputs. */
   private void discard(Uri output) {
     try {
-      if (MediaStore.AUTHORITY.equals(output.getAuthority())) context.getContentResolver().delete(output, null, null);
-      else DocumentsContract.deleteDocument(context.getContentResolver(), output);
+      if (MediaStore.AUTHORITY.equals(output.getAuthority())) {
+        context.getContentResolver().delete(output, null, null);
+        if (!rowExists(context, output)) forget(context, output);
+      } else DocumentsContract.deleteDocument(context.getContentResolver(), output);
     } catch (Exception ignored) {
-      // A leftover pending row is reclaimed at the next start (see TaskManager.reconcile).
+      // Still remembered: removed by a later merge (sweepLeftovers).
+    }
+  }
+
+  /** Unpublished outputs older than this are left over from an earlier merge, never a running one. */
+  public static final long LEFTOVER_AGE_MS = 6L * 60 * 60 * 1000;
+
+  private static final String LEFTOVERS = "merge-leftovers";
+
+  /** Records an unpublished output until it is published or removed. */
+  public static void remember(Context context, Uri uri) {
+    context.getSharedPreferences(LEFTOVERS, Context.MODE_PRIVATE).edit().putLong(uri.toString(), System.currentTimeMillis()).commit();
+  }
+
+  public static void forget(Context context, Uri uri) {
+    context.getSharedPreferences(LEFTOVERS, Context.MODE_PRIVATE).edit().remove(uri.toString()).commit();
+  }
+
+  /** Whether a media row exists, pending or not. */
+  public static boolean rowExists(Context context, Uri uri) {
+    Bundle args = new Bundle();
+    args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+    try (Cursor c = context.getContentResolver().query(uri, new String[] {BaseColumns._ID}, args, null)) {
+      return c != null && c.moveToFirst();
+    } catch (RuntimeException unavailable) {
+      return true;
+    }
+  }
+
+  /**
+   * Removes unpublished outputs that an earlier merge created and could not remove (its pending
+   * copy after the result was saved again under another name, or a killed process). Only rows this
+   * app recorded and that are still pending are deleted; a published result is never touched.
+   * Returns how many were removed.
+   */
+  public static int sweepLeftovers(Context context, long olderThanMs) {
+    SharedPreferences prefs = context.getSharedPreferences(LEFTOVERS, Context.MODE_PRIVATE);
+    long now = System.currentTimeMillis();
+    int removed = 0;
+    for (Map.Entry<String, ?> e : new HashMap<>(prefs.getAll()).entrySet()) {
+      if (!(e.getValue() instanceof Long) || now - (Long) e.getValue() < olderThanMs) continue;
+      Uri uri = Uri.parse(e.getKey());
+      try {
+        Bundle where = new Bundle();
+        where.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+        where.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, MediaStore.MediaColumns.IS_PENDING + "=1");
+        if (context.getContentResolver().delete(uri, where) > 0) removed++;
+        if (!rowExists(context, uri) || !pending(context, uri)) forget(context, uri);
+      } catch (Exception keep) {
+        // Tried again by the next merge.
+      }
+    }
+    return removed;
+  }
+
+  private static boolean pending(Context context, Uri uri) {
+    Bundle args = new Bundle();
+    args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+    try (Cursor c = context.getContentResolver().query(uri, new String[] {MediaStore.MediaColumns.IS_PENDING}, args, null)) {
+      return c != null && c.moveToFirst() && c.getInt(0) == 1;
+    } catch (RuntimeException unavailable) {
+      return true;
     }
   }
 

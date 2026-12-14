@@ -622,6 +622,29 @@ public class MergeIntegrationTest {
     assertEquals(List.of(0, 1), coloursAt(result.output, midpoints(2, 2_000_000)));
   }
 
+  /** A pending output left by an earlier merge is removed later; a published file is never touched. */
+  @Test
+  public void leftoverPendingOutputsAreSweptButPublishedFilesStay() throws Exception {
+    android.content.ContentValues values = new android.content.ContentValues();
+    values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "leftover.mp4");
+    values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+    values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, FOLDER);
+    values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+    Uri leftover =
+        context
+            .getContentResolver()
+            .insert(android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+    assertNotNull(leftover);
+    Uri kept = MergeFixtures.mediaStoreCopy("c0.mp4", FOLDER, "published.mp4");
+    MergeEngine.remember(context, leftover);
+    MergeEngine.remember(context, kept);
+    assertEquals(0, MergeEngine.sweepLeftovers(context, MergeEngine.LEFTOVER_AGE_MS));
+    assertTrue(MergeEngine.rowExists(context, leftover));
+    assertTrue(MergeEngine.sweepLeftovers(context, 0) >= 1);
+    assertFalse(MergeEngine.rowExists(context, leftover));
+    assertTrue(MergeFixtures.exists(kept));
+  }
+
   @Test
   public void aPlainJoinNeverDeletesTheOriginals() throws Exception {
     Uri a = MergeFixtures.mediaStoreCopy("c0.mp4", FOLDER + "src/", "join-a.mp4");
