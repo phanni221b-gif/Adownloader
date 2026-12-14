@@ -589,6 +589,39 @@ public class MergeIntegrationTest {
     assertEquals(List.of(0, 1), coloursAt(deleted.output, midpoints(2, 2_000_000)));
   }
 
+  /**
+   * The result is named after the first clip in the same folder, so the media index first calls it
+   * "… (1)". It is checked again (size on disk, index size, readable) before the originals go, and
+   * then takes the plain name; file apps must see its real size.
+   */
+  @Test
+  public void aResultNamedAfterItsFirstClipTakesThePlainNameOnceTheOriginalsAreGone() throws Exception {
+    Uri a = MergeFixtures.mediaStoreCopy("c0.mp4", FOLDER, "same-name.mp4");
+    Uri b = MergeFixtures.mediaStoreCopy("c1.mp4", FOLDER, "same-name-2.mp4");
+    MergeEngine.Request r = request(List.of(a, b), MergePlanner.Mode.AUTO, "same-name.mp4");
+    r.deleteSources = true;
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, r);
+    assertEquals("OK", engine.report.getString("outputConfirmed"));
+    assertEquals(2, result.deletedSources);
+    assertFalse(MergeFixtures.exists(a) || MergeFixtures.exists(b));
+    assertEquals("same-name.mp4", result.name);
+    long indexed;
+    long onDisk;
+    try (android.database.Cursor c =
+        context
+            .getContentResolver()
+            .query(result.output, new String[] {android.provider.MediaStore.MediaColumns.SIZE, android.provider.MediaStore.MediaColumns.DATA}, null, null, null)) {
+      assertTrue(c != null && c.moveToFirst());
+      indexed = c.getLong(0);
+      onDisk = new File(c.getString(1)).length();
+      assertTrue(c.getString(1), c.getString(1).endsWith("/same-name.mp4"));
+    }
+    assertTrue("indexed size " + indexed, indexed > 0);
+    assertEquals(onDisk, indexed);
+    assertEquals(List.of(0, 1), coloursAt(result.output, midpoints(2, 2_000_000)));
+  }
+
   @Test
   public void aPlainJoinNeverDeletesTheOriginals() throws Exception {
     Uri a = MergeFixtures.mediaStoreCopy("c0.mp4", FOLDER + "src/", "join-a.mp4");

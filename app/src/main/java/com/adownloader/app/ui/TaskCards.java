@@ -66,7 +66,10 @@ final class TaskCards extends RecyclerView.Adapter<TaskCards.Holder> {
               + DownloadHistory.size(activity, t.settings.optLong("outputBytes"))
               + " · "
               + DownloadHistory.duration(t.settings.optLong("outputDurationMs"))
-              + (t.settings.optInt("deletedSources") > 0 ? "\n원본 " + t.settings.optInt("deletedSources") + "개 삭제됨 (검증 후)" : "");
+              + (t.settings.optInt("deletedSources") > 0 ? "\n원본 " + t.settings.optInt("deletedSources") + "개 삭제됨 (검증 후)" : "")
+              + (t.settings.optString("sourcesKept").startsWith("OUTPUT_")
+                  ? "\n결과 파일 저장을 다시 확인하지 못해 원본은 지우지 않았어요"
+                  : "");
     if (detail.isEmpty()) detail = running ? t.percent + "%" : "";
     h.detail.setText(detail);
     h.detail.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);

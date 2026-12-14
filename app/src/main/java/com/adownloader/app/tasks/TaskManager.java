@@ -1037,7 +1037,8 @@ public final class TaskManager {
           .put("outputDurationMs", result.durationMs)
           .put("method", result.method.name())
           .put("deletedSources", result.deletedSources)
-          .put("keptSources", result.keptSources);
+          .put("keptSources", result.keptSources)
+          .put("sourcesKept", engine.report.optString("sourcesKept"));
       store.settings(id, now);
       boolean fellBack = engine.report.optJSONObject("fallback") != null;
       store.task(

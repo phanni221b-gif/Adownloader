@@ -219,6 +219,7 @@ public final class MergeEngine {
 
       // 6. Publish.
       begin(MergeException.Stage.SAVE, listener, "저장 완료 처리 중", 95);
+      long writtenBytes = length(output);
       Uri saved = publish(output, name, request, listener);
       if (!saved.equals(output)) {
         // The verified file was written again under a short name; the unpublished first copy goes.
@@ -230,7 +231,10 @@ public final class MergeEngine {
       result.output = output;
       result.method = plan.method;
       result.name = displayName(output, name);
-      result.bytes = MediaAnalyzer.size(context, output);
+      // The media index fills in size and date from a scan; without it file apps can list the
+      // result as 0 B from 1970, or miss it.
+      scan(output);
+      result.bytes = Math.max(MediaAnalyzer.size(context, output), length(output));
       result.durationMs = expectation.durationUs / 1000;
       report.put("outputBytes", result.bytes).put("outputDurationMs", result.durationMs);
 
@@ -242,9 +246,20 @@ public final class MergeEngine {
         report.put("deletedSources", 0).put("keptSources", result.keptSources);
       } else if (request.deleteSources) {
         begin(MergeException.Stage.DELETE_SOURCES, listener, "원본 정리 중", 98);
-        for (Uri source : request.inputs) {
-          if (deleteSource(source)) result.deletedSources++;
-          else result.keptSources++;
+        // The originals go only when the saved result is really there: as long as what was
+        // verified, known to the media index, and readable as a video under its final name.
+        String problem = confirmSaved(output, writtenBytes);
+        if (problem != null) {
+          report.put("sourcesKept", problem);
+          result.keptSources = request.inputs.size();
+        } else {
+          for (Uri source : request.inputs) {
+            if (deleteSource(source)) result.deletedSources++;
+            else result.keptSources++;
+          }
+          // The result was named after the first clip, so the index gave it a "(1)" while that
+          // clip still existed. With the originals gone it takes the plain name.
+          if (result.keptSources == 0) result.name = rename(output, name, result.name);
         }
         report.put("deletedSources", result.deletedSources).put("keptSources", result.keptSources);
       }
@@ -479,6 +494,103 @@ public final class MergeEngine {
       }
     }
     throw new MergeException(MergeException.Stage.SAVE, "PUBLISH_FAILED");
+  }
+
+  /** The stored length of an entry, read from the file itself (not from the media index). */
+  private long length(Uri uri) {
+    try (ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r")) {
+      return fd == null ? -1 : fd.getStatSize();
+    } catch (Exception unavailable) {
+      return -1;
+    }
+  }
+
+  /** The file path of a media entry, or null. */
+  private String path(Uri uri) {
+    if (!MediaStore.AUTHORITY.equals(uri.getAuthority())) return null;
+    try (Cursor c =
+        context.getContentResolver().query(uri, new String[] {MediaStore.MediaColumns.DATA}, null, null, null)) {
+      return c != null && c.moveToFirst() ? c.getString(0) : null;
+    } catch (RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  /** Asks the media scanner to read a published entry again and waits for it (at most 15 s). */
+  private boolean scan(Uri uri) {
+    String path = path(uri);
+    if (path == null) return false;
+    java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+    try {
+      android.media.MediaScannerConnection.scanFile(context, new String[] {path}, new String[] {"video/mp4"}, (p, u) -> done.countDown());
+      boolean finished = done.await(15, java.util.concurrent.TimeUnit.SECONDS);
+      report.put("scanned", finished);
+      return finished;
+    } catch (Exception unavailable) {
+      return false;
+    }
+  }
+
+  /** The media index's own size for an entry (0 when it never scanned the file), or -1. */
+  private long indexedSize(Uri uri) {
+    try (Cursor c =
+        context.getContentResolver().query(uri, new String[] {MediaStore.MediaColumns.SIZE}, null, null, null)) {
+      return c != null && c.moveToFirst() && !c.isNull(0) ? c.getLong(0) : 0;
+    } catch (RuntimeException unavailable) {
+      return -1;
+    }
+  }
+
+  /**
+   * Checks the published result again before any original is deleted. Returns null when it is
+   * safe to delete, otherwise the reason (recorded in the diagnostic) the originals are kept.
+   */
+  String confirmSaved(Uri output, long writtenBytes) {
+    String problem = null;
+    long now = length(output);
+    if (now <= 0 || (writtenBytes > 0 && now != writtenBytes)) problem = "OUTPUT_SIZE_MISMATCH";
+    if (problem == null && MediaStore.AUTHORITY.equals(output.getAuthority())) {
+      String path = path(output);
+      if (path == null || !new File(path).isFile() || new File(path).length() != now) problem = "OUTPUT_FILE_MISSING";
+      else if (new File(path).getName().startsWith(".")) problem = "OUTPUT_NOT_PUBLISHED";
+      else {
+        long indexed = indexedSize(output);
+        if (indexed != now && scan(output)) indexed = indexedSize(output);
+        if (indexed != now) problem = "OUTPUT_NOT_INDEXED";
+      }
+    }
+    if (problem == null) {
+      try {
+        if (MediaAnalyzer.analyze(context, output, 0).durationUs <= 0) problem = "OUTPUT_UNREADABLE";
+      } catch (Exception unreadable) {
+        problem = "OUTPUT_UNREADABLE";
+      }
+    }
+    try {
+      report.put("outputConfirmed", problem == null ? "OK" : problem);
+    } catch (JSONException impossible) {
+    }
+    return problem;
+  }
+
+  /** Gives a published media entry the wanted name when it got another one; returns its name. */
+  private String rename(Uri output, String wanted, String current) {
+    if (!MediaStore.AUTHORITY.equals(output.getAuthority()) || wanted.equals(current)) return current;
+    try {
+      ContentValues values = new ContentValues();
+      values.put(MediaStore.MediaColumns.DISPLAY_NAME, wanted);
+      boolean renamed = context.getContentResolver().update(output, values, null, null) > 0;
+      String now = displayName(output, current);
+      report.put("renamed", renamed && wanted.equals(now));
+      if (renamed) scan(output);
+      return now;
+    } catch (Exception refused) {
+      try {
+        report.put("renamed", false);
+      } catch (JSONException impossible) {
+      }
+      return current;
+    }
   }
 
   /** Copies one (pending) entry's bytes into another and checks the length. */
