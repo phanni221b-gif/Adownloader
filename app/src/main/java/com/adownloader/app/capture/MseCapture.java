@@ -368,7 +368,28 @@ public final class MseCapture {
       if (c != null && c.moveToFirst()) name = c.getString(0);
     } catch (RuntimeException ignored) {
     }
+    rescan(context, uri);
     return new Saved(uri, name, source.length(), raw);
+  }
+
+  /**
+   * Asks the media scanner to read the saved file again, so the device's file lists show its real
+   * size and date (not 0 B / 1970) after it was written or renamed.
+   */
+  public static void rescan(Context context, Uri uri) {
+    String path = null;
+    try (Cursor c =
+        context.getContentResolver().query(uri, new String[] {MediaStore.MediaColumns.DATA}, null, null, null)) {
+      if (c != null && c.moveToFirst()) path = c.getString(0);
+    } catch (RuntimeException unreadable) {
+      return;
+    }
+    if (path == null || path.isEmpty()) return;
+    try {
+      android.media.MediaScannerConnection.scanFile(
+          context.getApplicationContext(), new String[] {path}, new String[] {"video/mp4"}, null);
+    } catch (RuntimeException ignored) {
+    }
   }
 
   /** The numbered form of a taken name: "제목.mp4", then "제목 (2).mp4", "제목 (3).mp4", ... */
