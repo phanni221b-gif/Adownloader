@@ -663,6 +663,7 @@ public final class PageResolver {
         android.content.ContentValues v = new android.content.ContentValues();
         v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, candidate);
         if (resolver.update(uri, v, null, null) > 0) {
+          MseCapture.rescan(context, uri);
           tasks.captureTitle(r.item, title);
           return true;
         }

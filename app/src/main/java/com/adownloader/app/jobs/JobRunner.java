@@ -317,6 +317,8 @@ public final class JobRunner {
     published.put(MediaStore.MediaColumns.IS_PENDING, 0);
     if (context.getContentResolver().update(uri, published, null, null) <= 0)
       throw new DownloadError(DownloadError.Category.STORAGE);
+    // File lists of other apps read size and date from the scanner, not from this write.
+    com.adownloader.app.capture.MseCapture.rescan(context, uri);
     return uri;
   }
 }
