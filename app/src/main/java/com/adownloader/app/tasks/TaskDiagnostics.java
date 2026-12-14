@@ -123,7 +123,11 @@ public final class TaskDiagnostics {
         .put("outputBytes", engine.optLong("outputBytes"))
         .put("outputDurationMs", engine.optLong("outputDurationMs"))
         .put("deletedSources", engine.optInt("deletedSources"))
-        .put("keptSources", engine.optInt("keptSources"));
+        .put("keptSources", engine.optInt("keptSources"))
+        .put("sourcesKept", engine.optString("sourcesKept"))
+        .put("outputConfirmed", engine.optString("outputConfirmed"))
+        .put("scanned", engine.has("scanned") ? engine.optBoolean("scanned") : JSONObject.NULL)
+        .put("renamed", engine.has("renamed") ? engine.optBoolean("renamed") : JSONObject.NULL);
     return o;
   }
 
