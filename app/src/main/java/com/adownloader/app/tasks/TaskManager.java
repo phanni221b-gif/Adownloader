@@ -525,11 +525,14 @@ public final class TaskManager {
   public static final class Retitle {
     public final long item;
     public final String page, uri;
+    /** Saved with a part skipped on purpose (CAPTURE_SKIPPED_n): its hole is known, not redone. */
+    public final boolean knownGap;
 
-    Retitle(long item, String page, String uri) {
+    Retitle(long item, String page, String uri, boolean knownGap) {
       this.item = item;
       this.page = page;
       this.uri = uri;
+      this.knownGap = knownGap;
     }
   }
 
@@ -541,7 +544,8 @@ public final class TaskManager {
       for (TaskStore.Item i : store.items(t.id)) {
         if (!DONE.equals(i.state) || i.uri.isEmpty()) continue;
         String page = store.secret(i.id).optString("page");
-        if (!page.isEmpty()) out.add(new Retitle(i.id, page, i.uri));
+        if (!page.isEmpty())
+          out.add(new Retitle(i.id, page, i.uri, i.error != null && i.error.startsWith("CAPTURE_SKIPPED_")));
       }
     }
     Collections.reverse(out); // oldest first

@@ -29,6 +29,9 @@ public class CaptureStallReportTest {
       MseCapture.requestFailed(403);
       MseCapture.requestFailed(403);
       MseCapture.requestFailed(200);
+      MseCapture.requestError(session, "NS_ERROR_NET_TIMEOUT");
+      // Another page's request is not this capture's.
+      MseCapture.requestError(new Object(), "NS_ERROR_NET_RESET");
       capture.noteStall(new JSONObject().put("action", "RESUME_1").put("noDataS", 90));
 
       JSONObject report = capture.report();
@@ -39,9 +42,10 @@ public class CaptureStallReportTest {
       assertEquals("hidden", stall.getJSONObject("page").getString("visibility"));
       assertEquals(2, stall.getJSONObject("page").getJSONObject("player").getInt("readyState"));
       JSONArray failures = report.getJSONArray("requestFailures");
-      assertEquals(1, failures.length());
+      assertEquals(2, failures.length());
       assertEquals(403, failures.getJSONObject(0).getInt("status"));
       assertEquals(2, failures.getJSONObject(0).getInt("count"));
+      assertEquals("NS_ERROR_NET_TIMEOUT", failures.getJSONObject(1).getString("error"));
     } finally {
       capture.discard();
     }

@@ -213,6 +213,11 @@ public final class MediaExtensionManager implements AutoCloseable {
       com.adownloader.app.download.ObservationHealth.count("unattributedMessages");
       return;
     }
+    if ("media-error".equals(json.optString("kind"))) {
+      // A player request of this tab failed without a status: kept by a capture on that page.
+      com.adownloader.app.capture.MseCapture.requestError(tabSessions.get(id), json.optString("error"));
+      return;
+    }
     MediaDetector detector = browser.detectorFor(tabSessions.get(id));
     if (detector == null) {
       // A direct media document can respond before its isolated content script binds the tab.
