@@ -145,4 +145,39 @@ public class CaptureTrackTest {
     org.junit.Assert.assertEquals("게시물 제목 (2).mp4", MseCapture.numbered("게시물 제목.mp4", 2));
     org.junit.Assert.assertEquals("게시물 제목 (3).mp4", MseCapture.numbered("게시물 제목.mp4", 3));
   }
+
+  @Test
+  public void aReopenedPageContinuesTheTrackOfTheSameType() throws Exception {
+    String v = "video/mp4; codecs=\"avc1.64001f\"", a = "audio/mp4; codecs=\"mp4a.40.2\"";
+    java.util.Map<String, MseCapture.Track> tracks = new java.util.LinkedHashMap<>();
+    MseCapture.Track video = new MseCapture.Track(tmp.newFile("v.bin"), v);
+    MseCapture.Track audio = new MseCapture.Track(tmp.newFile("a.bin"), a);
+    video.add(init("A"), true, 1);
+    video.add(fragment(0, "zero", false), false, 2);
+    tracks.put("p1:1", video);
+    tracks.put("p1:2", audio);
+    java.util.Set<String> claimed = new java.util.HashSet<>();
+    assertEquals("p1:2", MseCapture.continuing(tracks, claimed, a));
+    assertEquals("p1:1", MseCapture.continuing(tracks, claimed, v));
+    claimed.add("p1:1");
+    // A second video buffer of the reopened page (an ad, say) does not take the same track.
+    assertNull(MseCapture.continuing(tracks, claimed, v));
+    assertNull(MseCapture.continuing(tracks, new java.util.HashSet<>(), "video/webm"));
+  }
+
+  @Test
+  public void fragmentsReceivedAgainAfterResumingAreKeptOnce() throws Exception {
+    MseCapture.Track track = new MseCapture.Track(tmp.newFile("v.bin"), "video/mp4");
+    byte[] init = init("A"), f0 = fragment(0, "zero", false), f1 = fragment(1000, "one", false),
+        f2 = fragment(2000, "two", false);
+    track.add(init, true, 1);
+    track.add(f0, false, 2);
+    track.add(f1, false, 3);
+    // The page was reopened: same init again, then from a little before where it stopped.
+    track.add(init, true, 1);
+    track.add(f1, false, 2);
+    track.add(f2, false, 3);
+    File out = track.build();
+    assertArrayEquals(concat(init, f0, f1, f2), Files.readAllBytes(out.toPath()));
+  }
 }

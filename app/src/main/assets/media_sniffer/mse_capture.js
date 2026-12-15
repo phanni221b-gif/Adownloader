@@ -54,13 +54,20 @@
  // Fast mode: the real player is kept loading by moving playback to the end of what it has
  // already buffered, so it fetches the next fragments back to back at network speed instead of
  // playback speed. Requests are the player's own; only its position is moved.
- let driver=null;const muted=new WeakMap();
+ // A capture that goes on after its page was reopened first moves playback to where it stopped
+ // (seek, once the player knows the length). A small hole between buffered ranges is jumped, and
+ // a position that has not moved for STUCK_MS is set again so the player requests it once more.
+ let driver=null,seekTo=-1;const muted=new WeakMap(),stuck=new WeakMap();const STUCK_MS=25000;
  function drive(){
   try{for(const v of document.querySelectorAll('video')){
    if(v.ended||!(v.duration>0))continue;
-   const t=v.currentTime,d=v.duration,b=v.buffered;let end=-1;
-   for(let i=0;i<b.length;i++)if(b.start(i)<=t+0.3&&b.end(i)>t){end=b.end(i);break;}
-   if(end<0){if(v.paused)try{v.play();}catch(_){}continue;}
+   const t=v.currentTime,d=v.duration,b=v.buffered;let end=-1,next=-1;
+   if(seekTo>0){v.currentTime=Math.min(d-1,seekTo);seekTo=-1;if(v.paused)try{v.play();}catch(_){}continue;}
+   const now=Date.now(),st=stuck.get(v);
+   if(!st||Math.abs(st.t-t)>0.05)stuck.set(v,{t,at:now});
+   else if(now-st.at>=STUCK_MS&&t<d-0.6){st.at=now;try{v.currentTime=t+0.05;}catch(_){}if(v.paused)try{v.play();}catch(_){}continue;}
+   for(let i=0;i<b.length;i++){if(b.start(i)<=t+0.3&&b.end(i)>t){end=b.end(i);break;}if(b.start(i)>t&&next<0)next=b.start(i);}
+   if(end<0){if(next>0&&next-t<=3)v.currentTime=next+0.05;if(v.paused)try{v.play();}catch(_){}continue;}
    if(end>=d-0.25&&t>=d-0.6){ended();continue;}
    if(end-t>1.2)v.currentTime=Math.min(d-0.1,end-0.4);
    if(v.paused)try{v.play();}catch(_){}
@@ -69,6 +76,7 @@
  globalThis.adownloaderMse={
   start(send,options){
    sink=send;seq=0;
+   const seek=Number(options&&options.seek);seekTo=seek>0&&Number.isFinite(seek)?seek:-1;
    if(encrypted)send({kind:'mse-encrypted'});
    for(const m of known)if(m.init)emit(m,m.init,true);
    for(const e of early.splice(0))emit(e.m,e.bytes,false);
@@ -76,13 +84,15 @@
    try{for(const v of document.querySelectorAll('video,audio')){
     v.removeEventListener('ended',ended);v.addEventListener('ended',ended);
     const rate=Number(options&&options.rate);if(rate>1&&rate<=4)v.playbackRate=rate;
-    if(options&&options.restart&&v.duration>0){v.currentTime=0;}
+    if(seekTo>0&&v.duration>0){v.currentTime=Math.min(v.duration-1,seekTo);}
+    else if(options&&options.restart&&v.duration>0){v.currentTime=0;}
     if(options&&options.play&&v.paused){try{v.play();}catch(_){}}
     if(options&&options.fast){if(!muted.has(v))muted.set(v,v.muted);v.muted=true;}
    }}catch(_){}
+   try{if(seekTo>0&&[...document.querySelectorAll('video')].some(v=>v.duration>0))seekTo=-1;}catch(_){}
    if(driver)clearInterval(driver);driver=options&&options.fast?setInterval(drive,250):null;
    return known.length;
   },
-  stop(){sink=null;if(driver)clearInterval(driver);driver=null;try{for(const v of document.querySelectorAll('video,audio')){v.removeEventListener('ended',ended);if(v.playbackRate!==1)v.playbackRate=1;if(muted.has(v)){v.muted=muted.get(v);muted.delete(v);}}}catch(_){}}
+  stop(){sink=null;seekTo=-1;if(driver)clearInterval(driver);driver=null;try{for(const v of document.querySelectorAll('video,audio')){v.removeEventListener('ended',ended);if(v.playbackRate!==1)v.playbackRate=1;if(muted.has(v)){v.muted=muted.get(v);muted.delete(v);}}}catch(_){}}
  };
 })();

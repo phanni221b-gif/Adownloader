@@ -34,6 +34,12 @@ public final class PageResolver {
   static final long CAPTURE_NO_DATA_MS = 60_000, CAPTURE_STALL_MS = 90_000, CAPTURE_LIMIT_MS = 4 * 3_600_000L;
   /** Save queue: wait this long for a capture started from the menu to end before giving up. */
   static final long CAPTURE_BUSY_MS = 60 * 60_000L;
+  /**
+   * Save queue: times a stalled capture reopens its page and goes on from where the player stopped
+   * (instead of failing and losing what was received), and how far before that point it restarts.
+   */
+  static final int CAPTURE_RESUMES = 3;
+  static final double RESUME_OVERLAP_S = 15;
 
   private final Context context;
   private final BrowserSessionManager browser;
@@ -68,6 +74,10 @@ public final class PageResolver {
   private long captureStartedAt, lastGrowth, lastBytes;
   private int startTries;
   private boolean resent;
+  /** The capture is reopening its page to go on from {@link #resumeAt} (seconds, else -1). */
+  private boolean resuming;
+  private int resumes;
+  private double resumeAt = -1;
 
   public PageResolver(
       Context context, BrowserSessionManager browser, MediaExtensionManager extension, TaskManager tasks) {
@@ -149,6 +159,9 @@ public final class PageResolver {
     capture = null;
     startTries = 0;
     resent = false;
+    resuming = false;
+    resumes = 0;
+    resumeAt = -1;
     if (work.capture)
       CaptureService.update(context, captureName(work), "재생 저장 · 페이지 여는 중", -1, DOWNLOAD_ICON, waitingNote());
     browser.loadWorker(worker, work.page);
@@ -208,6 +221,30 @@ public final class PageResolver {
       capture = null;
       tasks.captureFailed(work.item, TaskManager.I_CANCELED, "");
       donePage(work);
+      return;
+    }
+    if (capture != null && resuming) {
+      // The page was opened again after a stall: once loaded, the capture goes on from resumeAt.
+      boolean loaded = stoppedAt > 0 && now - stoppedAt >= 1_500;
+      if (!loaded && now - startedAt < PAGE_LIMIT_MS) {
+        main.postDelayed(() -> pollCapture(work), 500);
+        return;
+      }
+      if (sendStart(false) <= 0) {
+        if (++startTries < 10) {
+          main.postDelayed(() -> pollCapture(work), 1_000);
+          return;
+        }
+        capture.discard();
+        tasks.captureFailed(work.item, TaskManager.I_FAILED, "CAPTURE_STALLED", capture.report());
+        capture = null;
+        donePage(work);
+        return;
+      }
+      resuming = false;
+      resent = true;
+      lastGrowth = now;
+      main.postDelayed(() -> pollCapture(work), 1_000);
       return;
     }
     if (capture == null) {
@@ -278,6 +315,7 @@ public final class PageResolver {
       }
     } else if (now - lastGrowth >= CAPTURE_STALL_MS || now - captureStartedAt >= CAPTURE_LIMIT_MS) {
       if (nearEnd) finishCapture(work);
+      else if (resumes < CAPTURE_RESUMES && now - captureStartedAt < CAPTURE_LIMIT_MS) resumeCapture(work, s);
       else {
         capture.discard();
         tasks.captureFailed(work.item, TaskManager.I_FAILED, "CAPTURE_STALLED", capture.report());
@@ -319,6 +357,43 @@ public final class PageResolver {
     return false;
   }
 
+  /**
+   * The player stopped loading partway (no new data for {@link #CAPTURE_STALL_MS}): what was
+   * received is kept, the page is opened again, and once it is loaded its player is moved to a
+   * little before where the data ended. Its buffers continue the same tracks; fragments received
+   * twice are kept once (by their time), so the file comes out whole.
+   */
+  private void resumeCapture(TaskManager.PageWork work, MseCapture.Stats s) {
+    resumes++;
+    resuming = true;
+    resumeAt = Math.max(0, s.position() - RESUME_OVERLAP_S);
+    capture.resumed();
+    try {
+      extension.capture(worker.session, new org.json.JSONObject().put("kind", "mse-stop"));
+    } catch (Exception ignored) {
+    }
+    startedAt = SystemClock.elapsedRealtime();
+    stoppedAt = 0;
+    startTries = 0;
+    int loadsBefore = worker.loads;
+    worker.stopped =
+        () ->
+            main.post(
+                () -> {
+                  if (current == work && stoppedAt == 0 && worker.loads > loadsBefore)
+                    stoppedAt = SystemClock.elapsedRealtime();
+                });
+    CaptureService.update(
+        context,
+        captureName(work),
+        "재생 저장 · 멈춘 곳부터 다시 여는 중 (" + resumes + "/" + CAPTURE_RESUMES + ")",
+        -1,
+        DOWNLOAD_ICON,
+        waitingNote());
+    browser.loadWorker(worker, work.page);
+    main.postDelayed(() -> pollCapture(work), 500);
+  }
+
   private int sendStart(boolean restart) {
     try {
       return extension.capture(
@@ -326,7 +401,8 @@ public final class PageResolver {
           new org.json.JSONObject()
               .put("kind", "mse-start")
               .put("rate", 1)
-              .put("restart", restart)
+              .put("restart", restart && resumeAt < 0)
+              .put("seek", resumeAt > 0 ? resumeAt : 0)
               .put("play", true)
               .put("fast", true));
     } catch (Exception failed) {

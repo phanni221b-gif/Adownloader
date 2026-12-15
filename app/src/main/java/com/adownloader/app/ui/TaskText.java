@@ -146,7 +146,7 @@ public final class TaskText {
       case "CAPTURE_NOT_MSE":
         return "이 페이지의 플레이어는 재생 저장 방식으로 받을 수 없습니다";
       case "CAPTURE_STALLED":
-        return "플레이어가 영상을 더 받지 않아 중단했습니다. 다시 시도해 보세요";
+        return "플레이어가 영상을 더 받지 않아, 페이지를 세 번 다시 열어 이어 받아도 진행되지 않아 중단했습니다. 다시 시도해 보세요";
       case "CAPTURE_BUSY":
         return "메뉴에서 시작한 재생 저장이 너무 오래 끝나지 않아 건너뛰었습니다";
       case "CAPTURE_BUILD_FAILED":
