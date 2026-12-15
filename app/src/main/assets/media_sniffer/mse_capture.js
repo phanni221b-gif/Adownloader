@@ -37,6 +37,28 @@
   const n=++seq,parts=Math.max(1,Math.ceil(bytes.length/PART)),p=position();
   for(let i=0;i<parts;i++)sink({kind:'mse-data',sb:m.id,mime:m.mime,init,seq:n,part:i,parts,size:bytes.length,pos:p.pos,dur:p.dur,data:b64(bytes.subarray(i*PART,(i+1)*PART))});
  }
+ // Why a capture stopped growing: counted only while a capture runs and read by the app with
+ // mse-state when the data stops. Element and buffer state, event counts and a short event log;
+ // no URLs, no data.
+ const diag={since:0,events:{},log:[],sbEvents:{},msEvents:{},gapJumps:0,reseeks:0,lastAppend:0};
+ const DIAG_EVENTS=['waiting','stalled','error','emptied','abort','ended','suspend','pause','playing'],LOGGED=['waiting','stalled','error','emptied','abort','ended'];
+ let listening=false;const sources=[],seenMs=new WeakSet();
+ const count=(o,k)=>{o[k]=(o[k]||0)+1;};
+ function onMedia(e){if(!sink)return;const el=e.target;if(!el||!el.matches||!el.matches('video,audio'))return;count(diag.events,e.type);if(LOGGED.includes(e.type)){diag.log.push({e:e.type,ms:Date.now()-diag.since,pos:Math.round((el.currentTime||0)*10)/10});if(diag.log.length>16)diag.log.shift();}}
+ function watch(ms,sb){
+  try{if(ms&&!seenMs.has(ms)&&sources.length<8){seenMs.add(ms);sources.push(ms);for(const t of ['sourceended','sourceclose'])ms.addEventListener(t,()=>{if(sink)count(diag.msEvents,t);});}}catch(_){}
+  try{for(const t of ['error','abort'])sb.addEventListener(t,()=>{if(sink)count(diag.sbEvents,t);});}catch(_){}
+ }
+ const clean=s=>String(s||'').replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi,'<url>').replace(/[?#]\S*/g,'').slice(0,120);
+ const r1=v=>Number.isFinite(v)?Math.round(v*10)/10:-1;
+ function state(){
+  const now=Date.now(),out={visibility:String(document.visibilityState||''),online:navigator.onLine!==false,capturing:!!sink,sinceMs:diag.since?now-diag.since:-1,lastAppendAgoMs:diag.lastAppend?now-diag.lastAppend:-1,events:Object.assign({},diag.events),log:diag.log.slice(),sbEvents:Object.assign({},diag.sbEvents),msEvents:Object.assign({},diag.msEvents),gapJumps:diag.gapJumps,reseeks:diag.reseeks,mediaSources:[],player:null};
+  try{for(const ms of sources)out.mediaSources.push(String(ms.readyState));}catch(_){}
+  let best=null;try{for(const v of document.querySelectorAll('video,audio'))if(!best||(v.duration||0)>(best.duration||0))best=v;}catch(_){}
+  if(best){let ahead=0,ranges=0;try{const b=best.buffered,t=best.currentTime;ranges=b.length;for(let i=0;i<b.length;i++)if(b.end(i)>t&&b.start(i)<=t+0.3)ahead=b.end(i)-t;}catch(_){}
+   out.player={readyState:best.readyState|0,networkState:best.networkState|0,paused:!!best.paused,seeking:!!best.seeking,ended:!!best.ended,currentTime:r1(best.currentTime),duration:r1(best.duration),bufferedAhead:r1(ahead),bufferedRanges:ranges,errorCode:best.error?best.error.code|0:0,errorMessage:best.error?clean(best.error.message):''};}
+  return out;
+ }
  function grab(sb,data){
   const m=meta(sb),bytes=copy(data),init=isInit(bytes)||(!m.init&&m.mime.indexOf('mp2t')<0&&bytes.length<=INIT_LIMIT&&m.seen===undefined);
   m.seen=true;
@@ -45,9 +67,10 @@
    if(!init){early.push({m,bytes});earlyBytes+=bytes.length;while(earlyBytes>EARLY_LIMIT&&early.length){earlyBytes-=early.shift().bytes.length;}}
    return;
   }
+  diag.lastAppend=Date.now();
   emit(m,bytes,init);
  }
- exportFunction(function(mime){const sb=addSB.call(this,mime);try{meta(sb).mime=String(mime).slice(0,120);}catch(_){}return sb;},MS,{defineAs:'addSourceBuffer'});
+ exportFunction(function(mime){const sb=addSB.call(this,mime);try{meta(sb).mime=String(mime).slice(0,120);}catch(_){}watch(this,sb);return sb;},MS,{defineAs:'addSourceBuffer'});
  exportFunction(function(data){try{grab(this,data);}catch(_){}return append.call(this,data);},SB,{defineAs:'appendBuffer'});
  try{document.addEventListener('encrypted',()=>{encrypted=true;if(sink)sink({kind:'mse-encrypted'});},true);}catch(_){}
  function ended(){if(sink)sink({kind:'mse-ended'});}
@@ -65,9 +88,9 @@
    if(seekTo>0){v.currentTime=Math.min(d-1,seekTo);seekTo=-1;if(v.paused)try{v.play();}catch(_){}continue;}
    const now=Date.now(),st=stuck.get(v);
    if(!st||Math.abs(st.t-t)>0.05)stuck.set(v,{t,at:now});
-   else if(now-st.at>=STUCK_MS&&t<d-0.6){st.at=now;try{v.currentTime=t+0.05;}catch(_){}if(v.paused)try{v.play();}catch(_){}continue;}
+   else if(now-st.at>=STUCK_MS&&t<d-0.6){st.at=now;diag.reseeks++;try{v.currentTime=t+0.05;}catch(_){}if(v.paused)try{v.play();}catch(_){}continue;}
    for(let i=0;i<b.length;i++){if(b.start(i)<=t+0.3&&b.end(i)>t){end=b.end(i);break;}if(b.start(i)>t&&next<0)next=b.start(i);}
-   if(end<0){if(next>0&&next-t<=3)v.currentTime=next+0.05;if(v.paused)try{v.play();}catch(_){}continue;}
+   if(end<0){if(next>0&&next-t<=3){v.currentTime=next+0.05;diag.gapJumps++;}if(v.paused)try{v.play();}catch(_){}continue;}
    if(end>=d-0.25&&t>=d-0.6){ended();continue;}
    if(end-t>1.2)v.currentTime=Math.min(d-0.1,end-0.4);
    if(v.paused)try{v.play();}catch(_){}
@@ -76,6 +99,8 @@
  globalThis.adownloaderMse={
   start(send,options){
    sink=send;seq=0;
+   diag.since=Date.now();diag.events={};diag.log=[];diag.sbEvents={};diag.msEvents={};diag.gapJumps=0;diag.reseeks=0;diag.lastAppend=0;
+   if(!listening){listening=true;for(const t of DIAG_EVENTS)document.addEventListener(t,onMedia,true);}
    const seek=Number(options&&options.seek);seekTo=seek>0&&Number.isFinite(seek)?seek:-1;
    if(encrypted)send({kind:'mse-encrypted'});
    for(const m of known)if(m.init)emit(m,m.init,true);
@@ -93,6 +118,7 @@
    if(driver)clearInterval(driver);driver=options&&options.fast?setInterval(drive,250):null;
    return known.length;
   },
+  state,
   stop(){sink=null;seekTo=-1;if(driver)clearInterval(driver);driver=null;try{for(const v of document.querySelectorAll('video,audio')){v.removeEventListener('ended',ended);if(v.playbackRate!==1)v.playbackRate=1;if(muted.has(v)){v.muted=muted.get(v);muted.delete(v);}}}catch(_){}}
  };
 })();

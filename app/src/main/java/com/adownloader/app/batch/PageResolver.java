@@ -77,6 +77,7 @@ public final class PageResolver {
   /** The capture is reopening its page to go on from {@link #resumeAt} (seconds, else -1). */
   private boolean resuming;
   private int resumes;
+  private long lastStateAsk;
   private double resumeAt = -1;
 
   public PageResolver(
@@ -235,6 +236,7 @@ public final class PageResolver {
           main.postDelayed(() -> pollCapture(work), 1_000);
           return;
         }
+        noteStall(now, "REOPEN_NO_PLAYER");
         capture.discard();
         tasks.captureFailed(work.item, TaskManager.I_FAILED, "CAPTURE_STALLED", capture.report());
         capture = null;
@@ -289,6 +291,14 @@ public final class PageResolver {
       lastBytes = s.bytes();
       lastGrowth = now;
     }
+    if (now - lastGrowth >= 10_000 && now - lastStateAsk >= 10_000) {
+      // Not growing: ask the page what its player is doing, for the report if it stays stuck.
+      lastStateAsk = now;
+      try {
+        extension.capture(worker.session, new org.json.JSONObject().put("kind", "mse-state"));
+      } catch (Exception ignored) {
+      }
+    }
     boolean nearEnd = s.duration() > 0 && s.position() >= s.duration() * 0.97;
     if (!s.ended() && !nearEnd && now - lastGrowth >= 15_000 && !online()) {
       requeueOffline(work);
@@ -314,9 +324,13 @@ public final class PageResolver {
         return;
       }
     } else if (now - lastGrowth >= CAPTURE_STALL_MS || now - captureStartedAt >= CAPTURE_LIMIT_MS) {
+      boolean limit = now - captureStartedAt >= CAPTURE_LIMIT_MS;
       if (nearEnd) finishCapture(work);
-      else if (resumes < CAPTURE_RESUMES && now - captureStartedAt < CAPTURE_LIMIT_MS) resumeCapture(work, s);
-      else {
+      else if (resumes < CAPTURE_RESUMES && !limit) {
+        noteStall(now, "RESUME_" + (resumes + 1));
+        resumeCapture(work, s);
+      } else {
+        noteStall(now, limit ? "TIME_LIMIT" : "GAVE_UP");
         capture.discard();
         tasks.captureFailed(work.item, TaskManager.I_FAILED, "CAPTURE_STALLED", capture.report());
         capture = null;
@@ -335,6 +349,32 @@ public final class PageResolver {
         DOWNLOAD_ICON,
         waitingNote());
     main.postDelayed(() -> pollCapture(work), 1_000);
+  }
+
+  /** Adds what the app sees now (wait, connection, device power state) to the capture's report. */
+  private void noteStall(long now, String action) {
+    org.json.JSONObject c = new org.json.JSONObject();
+    try {
+      c.put("action", action).put("noDataS", (now - lastGrowth) / 1000)
+          .put("pageAgeS", stoppedAt > 0 ? (now - stoppedAt) / 1000 : -1).put("online", online());
+      android.net.ConnectivityManager cm = context.getSystemService(android.net.ConnectivityManager.class);
+      android.net.Network network = cm.getActiveNetwork();
+      android.net.NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+      String transport = caps == null ? "NONE"
+          : caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ? "WIFI"
+          : caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) ? "CELLULAR"
+          : caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) ? "VPN" : "OTHER";
+      c.put("network", transport).put("metered", cm.isActiveNetworkMetered())
+          .put("validated", caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+          .put("dataSaver", cm.getRestrictBackgroundStatus());
+      android.os.PowerManager pm = context.getSystemService(android.os.PowerManager.class);
+      c.put("screenOn", pm.isInteractive()).put("deviceIdle", pm.isDeviceIdleMode())
+          .put("powerSave", pm.isPowerSaveMode())
+          .put("batteryUnrestricted", pm.isIgnoringBatteryOptimizations(context.getPackageName()));
+    } catch (Exception ignored) {
+      // Whatever was read so far is kept.
+    }
+    capture.noteStall(c);
   }
 
   private boolean startCapture(TaskManager.PageWork work) {
