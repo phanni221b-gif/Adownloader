@@ -190,6 +190,23 @@ public class MergeIntegrationTest {
     assertEquals(6_000_000, facts[0], 400_000);
   }
 
+  /** When the device's own codecs stall, the re-encode runs again with Android's software codecs. */
+  @Test
+  public void aStalledReEncodeIsDoneAgainWithSoftwareCodecs() throws Exception {
+    List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("wide.mp4"));
+    MergeEngine.Request r = request(inputs, MergePlanner.Mode.AUTO, "software");
+    r.stallDeviceCodecs = true;
+    MergeEngine engine = new MergeEngine(context);
+    MergeEngine.Result result = run(engine, r);
+    assertEquals(MergePlanner.Method.TRANSCODE, result.method);
+    org.json.JSONArray attempts = engine.report.getJSONObject("transcode").getJSONArray("attempts");
+    JSONObject last = attempts.getJSONObject(attempts.length() - 1);
+    assertEquals("SOFTWARE", last.getString("codecs"));
+    assertEquals("OK", last.getString("result"));
+    assertTrue(last.toString(), last.getJSONArray("decoders").length() > 0);
+    assertEquals(List.of(0, 2), coloursAt(result.output, midpoints(2, 2_000_000)));
+  }
+
   @Test
   public void differentResolutionsBecomeOneSizeWithoutUpscalingTheResult() throws Exception {
     List<Uri> inputs = List.of(MergeFixtures.file("c0.mp4"), MergeFixtures.file("wide.mp4"));

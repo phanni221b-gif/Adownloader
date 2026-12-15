@@ -71,6 +71,8 @@ public final class MergeEngine {
     public java.util.function.IntConsumer beforePublish;
     /** Test hook: runs before the re-encode and may throw to imitate a device codec failure. */
     public Callable0 beforeTranscode;
+    /** Test hook: the re-encode with the device's own codecs stalls, so the software one runs. */
+    public boolean stallDeviceCodecs;
   }
 
   /** A test hook that may throw. */
@@ -166,6 +168,9 @@ public final class MergeEngine {
         if (!work.isDirectory() && !work.mkdirs()) throw new MergeException(MergeException.Stage.MERGE, "WORK_DIRECTORY");
         temp = new File(work, "merge-" + System.nanoTime() + ".mp4");
         JSONObject facts;
+        JSONObject transcodeFacts = new JSONObject();
+        // Filled while the re-encode runs, so a failure still shows its attempts and codecs.
+        report.put("transcode", transcodeFacts);
         try {
           if (request.beforeTranscode != null) request.beforeTranscode.run();
           facts =
@@ -175,6 +180,8 @@ public final class MergeEngine {
                   clips,
                   plan,
                   temp,
+                  transcodeFacts,
+                  request.stallDeviceCodecs,
                   control,
                   percent -> listener.stage(MergeException.Stage.MERGE, "호환성 병합(재인코딩) 중", 12 + percent * 70 / 100));
         } catch (TransferControl.Stopped stopped) {
