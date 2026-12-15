@@ -113,6 +113,8 @@ public final class TaskText {
     if (code.startsWith("PAGE_SERVER_ERROR")) return "서버 오류로 페이지를 열지 못했습니다" + status + " · 나중에 다시 시도";
     if (code.startsWith("PAGE_NETWORK")) return "페이지에 연결하지 못했습니다";
     if (code.startsWith("PAGE_INVALID_URL")) return "올바른 페이지 주소가 아닙니다";
+    if (code.startsWith("CAPTURE_SKIPPED_"))
+      return "플레이어가 받지 못하는 구간이 있어 약 " + code.substring(16) + "초를 건너뛰고 저장했습니다";
     switch (code) {
       case "NO_MEDIA_FOUND":
         return "페이지에서 영상을 찾지 못했습니다. 페이지를 열어 재생한 뒤 다시 시도해 보세요";

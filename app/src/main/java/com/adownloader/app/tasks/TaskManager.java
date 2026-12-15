@@ -410,8 +410,9 @@ public final class TaskManager {
           TaskStore.Item current = store.item(item);
           if (current == null || !(CHECKING.equals(current.state) || DOWNLOADING.equals(current.state))) return;
           keepReport(item, report);
-          store.item(item, DONE, note == null ? "" : note, 100, bytes, bytes);
+          // The file first: whoever sees DONE also sees its file.
           store.itemUri(item, uri, -1);
+          store.item(item, DONE, note == null ? "" : note, 100, bytes, bytes);
           // A complete copy replaces an earlier incomplete file of the same page: only now is it removed.
           try {
             JSONObject secret = store.secret(item);
@@ -525,11 +526,14 @@ public final class TaskManager {
   public static final class Retitle {
     public final long item;
     public final String page, uri;
+    /** Saved with a part skipped on purpose (CAPTURE_SKIPPED_n): its hole is known, not redone. */
+    public final boolean knownGap;
 
-    Retitle(long item, String page, String uri) {
+    Retitle(long item, String page, String uri, boolean knownGap) {
       this.item = item;
       this.page = page;
       this.uri = uri;
+      this.knownGap = knownGap;
     }
   }
 
@@ -541,7 +545,8 @@ public final class TaskManager {
       for (TaskStore.Item i : store.items(t.id)) {
         if (!DONE.equals(i.state) || i.uri.isEmpty()) continue;
         String page = store.secret(i.id).optString("page");
-        if (!page.isEmpty()) out.add(new Retitle(i.id, page, i.uri));
+        if (!page.isEmpty())
+          out.add(new Retitle(i.id, page, i.uri, i.error != null && i.error.startsWith("CAPTURE_SKIPPED_")));
       }
     }
     Collections.reverse(out); // oldest first

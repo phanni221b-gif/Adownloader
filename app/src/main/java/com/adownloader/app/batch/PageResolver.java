@@ -38,8 +38,14 @@ public final class PageResolver {
    * Save queue: times a stalled capture reopens its page and goes on from where the player stopped
    * (instead of failing and losing what was received), and how far before that point it restarts.
    */
-  static final int CAPTURE_RESUMES = 3;
+  static final int CAPTURE_REOPENS = 12;
   static final double RESUME_OVERLAP_S = 15;
+  /**
+   * Save queue: when the player stops again at the same point after its page was reopened (a part
+   * it cannot load), the page is reopened past that point, this many seconds further each time.
+   * The file is then saved with that part missing, and says so.
+   */
+  static final double[] SKIP_S = {3, 10, 30};
 
   private final Context context;
   private final BrowserSessionManager browser;
@@ -78,6 +84,9 @@ public final class PageResolver {
   private boolean resuming;
   private int resumes;
   private long lastStateAsk;
+  /** Where the data last stopped, tries at that point, the skip in use there, skips so far (s). */
+  private double stallPos = -1, spotSkip, skippedS;
+  private int spotTries;
   private double resumeAt = -1;
 
   public PageResolver(
@@ -163,6 +172,11 @@ public final class PageResolver {
     resuming = false;
     resumes = 0;
     resumeAt = -1;
+    stallPos = -1;
+    spotSkip = 0;
+    skippedS = 0;
+    spotTries = 0;
+    lastStateAsk = 0;
     if (work.capture)
       CaptureService.update(context, captureName(work), "재생 저장 · 페이지 여는 중", -1, DOWNLOAD_ICON, waitingNote());
     browser.loadWorker(worker, work.page);
@@ -325,10 +339,29 @@ public final class PageResolver {
       }
     } else if (now - lastGrowth >= CAPTURE_STALL_MS || now - captureStartedAt >= CAPTURE_LIMIT_MS) {
       boolean limit = now - captureStartedAt >= CAPTURE_LIMIT_MS;
+      boolean sameSpot = stallPos >= 0 && s.position() < stallPos + 1;
+      if (!sameSpot) {
+        // Got past the earlier point: the part skipped there (if any) is now a known gap.
+        skippedS += spotSkip;
+        spotSkip = 0;
+        spotTries = 0;
+        stallPos = s.position();
+      }
       if (nearEnd) finishCapture(work);
-      else if (resumes < CAPTURE_RESUMES && !limit) {
-        noteStall(now, "RESUME_" + (resumes + 1));
-        resumeCapture(work, s);
+      else if (!limit && resumes < CAPTURE_REOPENS && spotTries <= SKIP_S.length) {
+        double at;
+        String action;
+        if (spotTries == 0) {
+          at = Math.max(0, s.position() - RESUME_OVERLAP_S);
+          action = "RESUME_" + (resumes + 1);
+        } else {
+          spotSkip = SKIP_S[spotTries - 1];
+          at = s.position() + spotSkip;
+          action = "SKIP_" + (int) spotSkip + "S";
+        }
+        spotTries++;
+        noteStall(now, action);
+        resumeCapture(work, at, spotTries > 1);
       } else {
         noteStall(now, limit ? "TIME_LIMIT" : "GAVE_UP");
         capture.discard();
@@ -403,10 +436,10 @@ public final class PageResolver {
    * little before where the data ended. Its buffers continue the same tracks; fragments received
    * twice are kept once (by their time), so the file comes out whole.
    */
-  private void resumeCapture(TaskManager.PageWork work, MseCapture.Stats s) {
+  private void resumeCapture(TaskManager.PageWork work, double at, boolean skipping) {
     resumes++;
     resuming = true;
-    resumeAt = Math.max(0, s.position() - RESUME_OVERLAP_S);
+    resumeAt = at;
     capture.resumed();
     try {
       extension.capture(worker.session, new org.json.JSONObject().put("kind", "mse-stop"));
@@ -426,7 +459,9 @@ public final class PageResolver {
     CaptureService.update(
         context,
         captureName(work),
-        "재생 저장 · 멈춘 곳부터 다시 여는 중 (" + resumes + "/" + CAPTURE_RESUMES + ")",
+        skipping
+            ? "재생 저장 · 받지 못하는 구간 " + (int) spotSkip + "초 건너뛰는 중"
+            : "재생 저장 · 멈춘 곳부터 다시 여는 중 (" + resumes + ")",
         -1,
         DOWNLOAD_ICON,
         waitingNote());
@@ -452,6 +487,8 @@ public final class PageResolver {
 
   private void finishCapture(TaskManager.PageWork work) {
     MseCapture done = capture;
+    // Parts skipped on purpose: the file is saved with them missing, and the entry says how much.
+    int gap = (int) Math.round(skippedS + spotSkip);
     CaptureService.update(context, captureName(work), "재생 저장 · 파일 만드는 중", -1, DOWNLOAD_ICON, waitingNote());
     done.stop();
     try {
@@ -461,9 +498,9 @@ public final class PageResolver {
     io.execute(
         () -> {
           try {
-            MseCapture.Saved saved = done.finish(new TransferControl(), true);
-            tasks.captureDone(
-                work.item, saved.uri().toString(), saved.bytes(), saved.raw() ? "CAPTURE_RAW_TRACK" : "", done.report());
+            MseCapture.Saved saved = done.finish(new TransferControl(), gap == 0);
+            String note = gap > 0 ? "CAPTURE_SKIPPED_" + gap : saved.raw() ? "CAPTURE_RAW_TRACK" : "";
+            tasks.captureDone(work.item, saved.uri().toString(), saved.bytes(), note, done.report());
           } catch (MseCapture.CaptureException empty) {
             if ("INCOMPLETE".equals(empty.code)) tasks.captureIncomplete(work.item, done.report());
             else tasks.captureFailed(work.item, TaskManager.NO_MEDIA, "CAPTURE_NO_DATA", done.report());
@@ -700,7 +737,7 @@ public final class PageResolver {
           // until the new one is complete.
           com.adownloader.app.capture.SavedCheck.Result check =
               com.adownloader.app.capture.SavedCheck.check(context, android.net.Uri.parse(r.uri));
-          boolean redo = check != null && check.incomplete(pageSeconds);
+          boolean redo = !r.knownGap && check != null && check.incomplete(pageSeconds);
           if (redo) tasks.captureRedo(r.item);
           main.post(
               () -> {

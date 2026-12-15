@@ -243,11 +243,39 @@ public final class MseCapture {
     }
   }
 
+  /** Player requests of this capture's page that failed with no status, by error name. */
+  private final Map<String, int[]> requestErrors = new TreeMap<>();
+
+  /**
+   * A media or XHR request of a page failed without an HTTP status (timeout, reset, aborted...).
+   * Kept by the running capture when it is on that page: count, first and last time.
+   */
+  public static void requestError(Object session, String error) {
+    MseCapture capture;
+    synchronized (MseCapture.class) {
+      capture = active;
+    }
+    if (capture == null || capture.stopped || session == null || capture.session != session) return;
+    String name = error == null || error.isEmpty() ? "UNKNOWN" : error;
+    int at = (int) ((android.os.SystemClock.elapsedRealtime() - capture.createdAt) / 1000);
+    synchronized (capture.requestErrors) {
+      if (capture.requestErrors.size() >= 16 && !capture.requestErrors.containsKey(name)) return;
+      int[] c = capture.requestErrors.computeIfAbsent(name, k -> new int[] {0, at, at});
+      c[0]++;
+      c[2] = at;
+    }
+  }
+
   private org.json.JSONArray failuresJson() throws org.json.JSONException {
     org.json.JSONArray out = new org.json.JSONArray();
     synchronized (requestFailures) {
       for (Map.Entry<Integer, int[]> e : requestFailures.entrySet())
         out.put(new JSONObject().put("status", e.getKey()).put("count", e.getValue()[0])
+            .put("firstS", e.getValue()[1]).put("lastS", e.getValue()[2]));
+    }
+    synchronized (requestErrors) {
+      for (Map.Entry<String, int[]> e : requestErrors.entrySet())
+        out.put(new JSONObject().put("error", e.getKey()).put("count", e.getValue()[0])
             .put("firstS", e.getValue()[1]).put("lastS", e.getValue()[2]));
     }
     return out;
