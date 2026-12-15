@@ -247,6 +247,7 @@ public final class MediaExtensionManager implements AutoCloseable {
       // Privacy-safe outcome of the live player's own media request (host + status only) so a
       // failed download can tell a server block from a candidate that is not the playing stream.
       MediaNetworkSession.observePlayerRequest(json.optString("host"), json.optInt("status"));
+      com.adownloader.app.capture.MseCapture.requestFailed(json.optInt("status"));
       return;
     }
     if ("element-playing".equals(json.optString("kind"))) {

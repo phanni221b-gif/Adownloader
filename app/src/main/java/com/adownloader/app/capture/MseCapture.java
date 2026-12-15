@@ -147,6 +147,14 @@ public final class MseCapture {
       case "mse-ended" -> ended = true;
       case "mse-encrypted" -> encrypted = true;
       case "mse-data" -> io.execute(() -> data(m));
+      case "mse-state-result" -> {
+        JSONObject state = m.optJSONObject("state");
+        // Several frames answer; the one that has a player wins over one that has none.
+        if (state != null && (!state.isNull("player") || playerState == null || playerState.isNull("player"))) {
+          playerState = state;
+          playerStateAt = android.os.SystemClock.elapsedRealtime();
+        }
+      }
       default -> {}
     }
   }
@@ -206,6 +214,73 @@ public final class MseCapture {
     }
   }
 
+  // ------------------------------------------------------------------ why a capture stalled
+
+  private final long createdAt = android.os.SystemClock.elapsedRealtime();
+  /** The page's last answer to mse-state (see mse_capture.js state()) and when it came. */
+  private volatile JSONObject playerState;
+  private volatile long playerStateAt;
+  /** HTTP failures (400+) of the player's own media requests during this capture, by status. */
+  private final Map<Integer, int[]> requestFailures = new TreeMap<>();
+  private final org.json.JSONArray stalls = new org.json.JSONArray();
+
+  /**
+   * A media request of the page's player failed with this status (reported once per host and
+   * status per frame by the extension). Kept by the running capture: count, first and last time
+   * (seconds after the capture started).
+   */
+  public static void requestFailed(int status) {
+    MseCapture capture;
+    synchronized (MseCapture.class) {
+      capture = active;
+    }
+    if (capture == null || capture.stopped || status < 400) return;
+    int at = (int) ((android.os.SystemClock.elapsedRealtime() - capture.createdAt) / 1000);
+    synchronized (capture.requestFailures) {
+      int[] c = capture.requestFailures.computeIfAbsent(status, k -> new int[] {0, at, at});
+      c[0]++;
+      c[2] = at;
+    }
+  }
+
+  private org.json.JSONArray failuresJson() throws org.json.JSONException {
+    org.json.JSONArray out = new org.json.JSONArray();
+    synchronized (requestFailures) {
+      for (Map.Entry<Integer, int[]> e : requestFailures.entrySet())
+        out.put(new JSONObject().put("status", e.getKey()).put("count", e.getValue()[0])
+            .put("firstS", e.getValue()[1]).put("lastS", e.getValue()[2]));
+    }
+    return out;
+  }
+
+  /**
+   * Records why the data stopped: {@code context} (what the app saw: wait, device and connection
+   * state, what it does next) with the page player's last reported state and the request
+   * failures so far. At most 8 entries; kept in the capture report.
+   */
+  public void noteStall(JSONObject context) {
+    try {
+      long now = android.os.SystemClock.elapsedRealtime();
+      context.put("atS", (now - createdAt) / 1000).put("bytes", bytes).put("position", position);
+      JSONObject state = playerState;
+      if (state != null) context.put("page", state).put("pageStateAgeS", (now - playerStateAt) / 1000);
+      else context.put("page", JSONObject.NULL);
+      context.put("requestFailures", failuresJson());
+      synchronized (stalls) {
+        if (stalls.length() < 8) stalls.put(context);
+      }
+    } catch (Exception ignored) {
+    }
+  }
+
+  private void diagnostics(JSONObject report) throws org.json.JSONException {
+    synchronized (stalls) {
+      if (stalls.length() > 0) report.put("stalls", new org.json.JSONArray(stalls.toString()));
+    }
+    org.json.JSONArray failures = failuresJson();
+    if (failures.length() > 0) report.put("requestFailures", failures);
+  }
+
   /**
    * The page is about to be opened again to go on from where its player stopped: buffers the
    * reopened page creates continue the tracks received so far instead of starting new ones.
@@ -263,6 +338,7 @@ public final class MseCapture {
           .put("appends", appends).put("bytes", bytes).put("ended", ended)
           .put("encrypted", encrypted).put("position", position).put("duration", duration)
           .put("resumes", resumes);
+      diagnostics(report);
       if (failure != null) throw failure;
       if (encrypted) throw new CaptureException("DRM으로 보호된 영상이라 저장할 수 없습니다.");
       List<Track> ordered = new ArrayList<>(tracks.values());
@@ -369,6 +445,7 @@ public final class MseCapture {
           .put("bytes", bytes).put("ended", ended).put("encrypted", encrypted).put("position", position)
           .put("duration", duration).put("queued", queued).put("resumes", resumes)
           .put("result", "NOT_FINISHED");
+      diagnostics(o);
     } catch (Exception ignored) {
     }
     return o;
