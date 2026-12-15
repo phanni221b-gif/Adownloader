@@ -410,8 +410,9 @@ public final class TaskManager {
           TaskStore.Item current = store.item(item);
           if (current == null || !(CHECKING.equals(current.state) || DOWNLOADING.equals(current.state))) return;
           keepReport(item, report);
-          store.item(item, DONE, note == null ? "" : note, 100, bytes, bytes);
+          // The file first: whoever sees DONE also sees its file.
           store.itemUri(item, uri, -1);
+          store.item(item, DONE, note == null ? "" : note, 100, bytes, bytes);
           // A complete copy replaces an earlier incomplete file of the same page: only now is it removed.
           try {
             JSONObject secret = store.secret(item);
