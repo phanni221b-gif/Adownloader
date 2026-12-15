@@ -113,6 +113,15 @@ public final class MseCapture {
   /** Picture height of the video the player is fed (from its init segment), 0 until known. */
   private volatile int height;
   private volatile IOException failure;
+  /**
+   * Resumes: the page was opened again after the player stopped loading, and the capture goes on
+   * from where it was. The reopened page's SourceBuffers report under new keys; each is taken as
+   * the earlier buffer of the same type (see {@link #continuing}), so one file still comes out.
+   */
+  private volatile int round, resumes;
+  private final Map<String, String> alias = new HashMap<>();
+  private final Set<String> claimed = new HashSet<>();
+  private int claimedRound;
 
   private MseCapture(Context context, Object session, String title, boolean queued) throws IOException {
     this.context = context;
@@ -169,6 +178,19 @@ public final class MseCapture {
       if (pos > position) position = pos;
       if (dur > 0) duration = dur;
       Track track = tracks.get(sb);
+      if (track == null && alias.containsKey(sb)) track = tracks.get(alias.get(sb));
+      if (track == null && round > 0) {
+        if (claimedRound != round) {
+          claimed.clear();
+          claimedRound = round;
+        }
+        String earlier = continuing(tracks, claimed, m.optString("mime"));
+        if (earlier != null) {
+          alias.put(sb, earlier);
+          claimed.add(earlier);
+          track = tracks.get(earlier);
+        }
+      }
       if (track == null) {
         track = new Track(new File(dir, "sb" + tracks.size() + ".bin"), m.optString("mime"));
         tracks.put(sb, track);
@@ -182,6 +204,31 @@ public final class MseCapture {
     } catch (RuntimeException ignored) {
       // A malformed message is dropped; the remaining appends still form a file.
     }
+  }
+
+  /**
+   * The page is about to be opened again to go on from where its player stopped: buffers the
+   * reopened page creates continue the tracks received so far instead of starting new ones.
+   */
+  public void resumed() {
+    resumes++;
+    round++;
+  }
+
+  /**
+   * The earlier track a buffer of the reopened page continues: same type, not already taken by
+   * another buffer of that page, the one with the most data. Null: a new track.
+   */
+  static String continuing(Map<String, Track> tracks, Set<String> claimed, String mime) {
+    String type = mime.length() > 120 ? mime.substring(0, 120) : mime;
+    String best = null;
+    long most = -1;
+    for (Map.Entry<String, Track> e : tracks.entrySet())
+      if (!claimed.contains(e.getKey()) && e.getValue().mime.equals(type) && e.getValue().written > most) {
+        best = e.getKey();
+        most = e.getValue().written;
+      }
+    return best;
   }
 
   /** Stops receiving. The page keeps playing; its player is not touched further. */
@@ -214,7 +261,8 @@ public final class MseCapture {
     try {
       report.put("kind", "mse-capture").put("hooked", hooked).put("sources", sources)
           .put("appends", appends).put("bytes", bytes).put("ended", ended)
-          .put("encrypted", encrypted).put("position", position).put("duration", duration);
+          .put("encrypted", encrypted).put("position", position).put("duration", duration)
+          .put("resumes", resumes);
       if (failure != null) throw failure;
       if (encrypted) throw new CaptureException("DRM으로 보호된 영상이라 저장할 수 없습니다.");
       List<Track> ordered = new ArrayList<>(tracks.values());
@@ -319,7 +367,8 @@ public final class MseCapture {
     try {
       o.put("kind", "mse-capture").put("hooked", hooked).put("sources", sources).put("appends", appends)
           .put("bytes", bytes).put("ended", ended).put("encrypted", encrypted).put("position", position)
-          .put("duration", duration).put("queued", queued).put("result", "NOT_FINISHED");
+          .put("duration", duration).put("queued", queued).put("resumes", resumes)
+          .put("result", "NOT_FINISHED");
     } catch (Exception ignored) {
     }
     return o;
